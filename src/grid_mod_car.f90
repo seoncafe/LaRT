@@ -132,22 +132,6 @@ contains
      grid%dz   = 2.0_wp*par%zmax/grid%nz
      grid%zmin = -grid%zmax
      grid%k0   = 0
-  else if (par%z_symmetry) then
-     grid%dx   = 2.0_wp*par%xmax/par%nx
-     grid%dy   = 2.0_wp*par%ymax/par%ny
-     grid%xmin = -grid%xmax
-     grid%ymin = -grid%ymax
-     grid%i0   = 0
-     grid%j0   = 0
-     if ((par%nz/2)*2 == par%nz) then
-        grid%dz   = grid%zmax/par%nz
-        grid%zmin = 0.0_wp
-        grid%k0   = 1
-     else
-        grid%dz   = grid%zmax/(par%nz-0.5_wp)
-        grid%zmin = -grid%dz/2.0_wp
-        grid%k0   = 2
-     endif
   else if (trim(par%geometry) == 'plane_atmosphere') then
      !--- 1D plane-parallel, exoplanet atmosphere (2021.04.21)
      grid%dx   = 2.0_wp*par%xmax/par%nx
@@ -265,6 +249,8 @@ contains
            else
               call read_spherical_data(trim(par%temp_file),Temp,grid)
            endif
+        else
+           error stop 'Unsupported extension of par%temp_file (fits, fits.gz, h5, hdf5, txt, dat): '//trim(par%temp_file)
         endif
      else
         Temp(:,:,:) = par%temperature
@@ -330,6 +316,8 @@ contains
               enddo
               endif
            endif
+        else
+           error stop 'Unsupported extension of par%dens_file (fits, fits.gz, h5, hdf5, txt, dat): '//trim(par%dens_file)
         endif
         !grid%rhokap(:,:,:) = grid%rhokap(:,:,:) * par%distance2cm
         !if (par%DGR > 0.0_wp) grid%rhokapD(:,:,:) = grid%rhokap(:,:,:)*par%cext_dust * par%DGR
@@ -522,6 +510,7 @@ contains
         do k=1, grid%nz
            opacity_sum = opacity_sum + grid%rhokap(nxcen,nycen,k)*voigt(0.0_wp,grid%voigt_a(nxcen,nycen,k))
         enddo
+        if (.not. (opacity_sum > 0.0_wp)) error stop 'par%taumax: the central column of the grid has no opacity to normalize'
         if (par%xyz_symmetry) then
            if ((grid%nz/2)*2 == grid%nz) then
               opac_norm = par%taumax/(opacity_sum*grid%dz)
@@ -560,6 +549,7 @@ contains
         enddo
         enddo
         enddo
+        if (.not. (nopac > 0.0_wp)) error stop 'par%tauhomo: the grid has no cell with positive opacity'
         opac_avg           = opacity_sum/nopac * opac_length
         opac_norm          = par%tauhomo/opac_avg
         grid%rhokap(:,:,:) = grid%rhokap(:,:,:) * opac_norm
@@ -571,6 +561,7 @@ contains
         do k=1, grid%nz
            opacity_sum = opacity_sum + grid%rhokap(nxcen,nycen,k)*grid%Dfreq(nxcen,nycen,k)
         enddo
+        if (.not. (opacity_sum > 0.0_wp)) error stop 'par%N_gasmax: the central column of the grid has no gas to normalize'
         if (par%xyz_symmetry) then
            if ((grid%nz/2)*2 == grid%nz) then
               opac_norm = par%N_gasmax/(opacity_sum*grid%dz/line%cross0)
@@ -609,6 +600,7 @@ contains
         enddo
         enddo
         enddo
+        if (.not. (nopac > 0.0_wp)) error stop 'par%N_gashomo: the grid has no cell with positive density'
         dens               = opacity_sum/nopac/line%cross0
         opac_norm          = par%N_gashomo/(dens * opac_length)
         grid%rhokap(:,:,:) = grid%rhokap(:,:,:) * opac_norm
@@ -772,6 +764,8 @@ contains
            else
               call read_spherical_velocity(trim(par%velo_file),grid%vfx,grid%vfy,grid%vfz,grid)
            endif
+        else
+           error stop 'Unsupported extension of par%velo_file (fits, fits.gz, h5, hdf5, txt, dat): '//trim(par%velo_file)
         endif
         do k=1,grid%nz
         do j=1,grid%ny
@@ -1067,12 +1061,16 @@ contains
        ext = io_file_extension(par%file_format)
 
        !-- temperature in K.
+       status = 0
        call io_open_new(iofh,trim(par%base_name)//'_temp'//trim(ext),status)
+       if (status /= 0) error stop 'Cannot create output file '//trim(par%base_name)//'_temp'//trim(ext)
        call io_append_image(iofh,Temp,status,bitpix=-32)
        call io_close(iofh,status)
 
        !-- density * cross-section / unit length at x = 0.
+       status = 0
        call io_open_new(iofh,trim(par%base_name)//'_opac'//trim(ext),status)
+       if (status /= 0) error stop 'Cannot create output file '//trim(par%base_name)//'_opac'//trim(ext)
        call io_append_image(iofh,grid%rhokap,status, bitpix=-32)
        call io_close(iofh,status)
 
@@ -1080,29 +1078,39 @@ contains
 
        !-- density or density per unit length
        tmp_arr(:,:,:) = grid%rhokap(:,:,:)*grid%Dfreq(:,:,:)/line%cross0 / par%distance2cm
+       status = 0
        call io_open_new(iofh,trim(par%base_name)//'_dens'//trim(ext),status)
+       if (status /= 0) error stop 'Cannot create output file '//trim(par%base_name)//'_dens'//trim(ext)
        call io_append_image(iofh,tmp_arr,status,bitpix=-32)
        call io_close(iofh,status)
 
        !-- velocity
        tmp_arr = vtherm_total(Temp) * grid%vfx
+       status = 0
        call io_open_new(iofh,trim(par%base_name)//'_vfx'//trim(ext),status)
+       if (status /= 0) error stop 'Cannot create output file '//trim(par%base_name)//'_vfx'//trim(ext)
        call io_append_image(iofh,tmp_arr,status,bitpix=-32)
        call io_close(iofh,status)
 
        tmp_arr = vtherm_total(Temp) * grid%vfy
+       status = 0
        call io_open_new(iofh,trim(par%base_name)//'_vfy'//trim(ext),status)
+       if (status /= 0) error stop 'Cannot create output file '//trim(par%base_name)//'_vfy'//trim(ext)
        call io_append_image(iofh,tmp_arr,status,bitpix=-32)
        call io_close(iofh,status)
 
        tmp_arr = vtherm_total(Temp) * grid%vfz
+       status = 0
        call io_open_new(iofh,trim(par%base_name)//'_vfz'//trim(ext),status)
+       if (status /= 0) error stop 'Cannot create output file '//trim(par%base_name)//'_vfz'//trim(ext)
        call io_append_image(iofh,tmp_arr,status,bitpix=-32)
        call io_close(iofh,status)
 
        !-- emissivity
        if (associated(grid%Pem)) then
+          status = 0
           call io_open_new(iofh,trim(par%base_name)//'_emiss'//trim(ext),status)
+          if (status /= 0) error stop 'Cannot create output file '//trim(par%base_name)//'_emiss'//trim(ext)
           call io_append_image(iofh,grid%Pem,status,bitpix=-32)
           call io_close(iofh,status)
        endif
@@ -1110,7 +1118,9 @@ contains
        !-- mask
        if (associated(grid%mask)) then
           tmp_arr = grid%mask
+          status = 0
           call io_open_new(iofh,trim(par%base_name)//'_mask'//trim(ext),status)
+          if (status /= 0) error stop 'Cannot create output file '//trim(par%base_name)//'_mask'//trim(ext)
           call io_append_image(iofh,tmp_arr,status,bitpix=-32)
           call io_close(iofh,status)
        endif

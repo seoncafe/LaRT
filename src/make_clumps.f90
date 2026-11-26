@@ -185,6 +185,15 @@ program make_clumps
                             is_constant(clump_number_profile) )
   if (profiles_active) call build_radial_profile()
   if (.not. profiles_active) r_cl_max = base_radius
+  !--- a clump of constant radius fully inside the cone needs a center whose
+  !--- distance from the cone wall exceeds its radius: (R - r_cl) sin(opening) > r_cl.
+  if (clump_fully_inside .and. cos_cone > 0.0_wp .and. .not. profiles_active) then
+     if ((sphere_R - base_radius)*sin(cone_opening*deg2rad) <= base_radius) then
+        write(*,'(a,3es12.4)') 'ERROR: clump radius leaves no space inside the cone; r_cl, rmax, cone_opening [deg] = ', &
+             base_radius, sphere_R, cone_opening
+        stop 1
+     end if
+  end if
 
   !-----------------------------------------------------------------------
   ! N_clumps + reference rhokap
@@ -637,7 +646,10 @@ contains
        rcl = base_radius * interp_prof(r, prof_shape_r)
     else
        if (clump_fully_inside) then
-          r_min_eff = r_min_clump + base_radius
+          !--- the inner limit applies only to a cavity: without one a clump
+          !--- may cover the center.
+          r_min_eff = 0.0_wp
+          if (r_min_clump > 0.0_wp) r_min_eff = r_min_clump + base_radius
           r_max_eff = sphere_R - base_radius
        else
           r_min_eff = r_min_clump
@@ -671,8 +683,9 @@ contains
     if (cos_cone <= 0.0_wp) then
        ok = .true.; return
     end if
+    !--- a clump that covers the apex protrudes outside the cone
     if (r <= rcl) then
-       ok = .true.; return
+       ok = .false.; return
     end if
     ratio   = rcl / r
     cos_min = abs(ct) * sqrt(max(0.0_wp, 1.0_wp - ratio*ratio)) - st * ratio
@@ -742,7 +755,7 @@ contains
        if (clump_fully_inside) then
           if (profiles_active) then
              if (rr + rcl > sphere_R)     ok_geom = .false.
-             if (rr - rcl < r_min_clump)  ok_geom = .false.
+             if (r_min_clump > 0.0_wp .and. rr - rcl < r_min_clump) ok_geom = .false.
           end if
           if (cos_cone > 0.0_wp) then
              if (.not. cone_inside_ok(rr, ct, st, rcl)) ok_geom = .false.
@@ -1137,7 +1150,7 @@ contains
 
     nargs = command_argument_count()
     if (nargs == 0) then
-       call print_usage(); stop
+       call print_usage(); error stop
     end if
     i = 1
     do while (i <= nargs)

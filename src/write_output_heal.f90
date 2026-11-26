@@ -5,7 +5,7 @@ module write_output_heal
   use utility
   implicit none
   !---- this should be accesible within this module.
-  character(len=128) :: fname_backup
+  character(len=:), allocatable :: fname_backup
   private :: fname_backup
   private :: write_output_basic, write_output_peeling_2D, write_output_peeling_3D, write_output_allph
   public  :: write_output_inside
@@ -54,8 +54,8 @@ contains
   type(grid_type),  intent(inout) :: grid
   !--------------------
   type(io_file_type) :: iofh0, iofh
-  integer            :: status=0
-  character(len=128) :: filename1, filename2
+  integer            :: status
+  character(len=:), allocatable :: filename1, filename2
   logical            :: file_exist, merge_ok
   integer            :: colnum
   real(real64)       :: nph1, nph2, nph_tot
@@ -79,8 +79,10 @@ contains
         fname_backup = name_for_backup(get_output_stem(trim(filename)))
         filename2    = trim(fname_backup)//trim(io_file_extension(par%file_format))
         call copy_file(trim(par%out_file), trim(filename2), status)
+        if (status /= 0) error stop 'Cannot write backup file '//trim(filename2)
      endif
 
+     status = 0
      call io_open_old(iofh0,trim(filename),status)
      call io_move_to_next_section(iofh0,status)
 
@@ -295,7 +297,9 @@ contains
   endif
 
   !--- open main FITS file.
+  status = 0
   call io_open_new(iofh,trim(filename),status)
+  if (status /= 0) error stop 'Cannot create output file '//trim(filename)
 
   !--- xfreq, (relative) frequency, velocity, and wavelength
   call io_append_table_column(iofh,'Xfreq',   grid%xfreq,   status,bitpix=par%out_bitpix)
@@ -528,11 +532,11 @@ contains
   character(len=*), optional, intent(in) :: suffix
   !--------------------
   type(io_file_type) :: iofh0, iofh
-  integer            :: status=0
-  character(len=128) :: filename1, filename2, filename_end
+  integer            :: status
+  character(len=:), allocatable :: filename1, filename2, filename_end
   logical            :: file_exist, merge_ok
   real(real64)       :: nph1, nph2, nph_tot
-  integer            :: equinox = 2000
+  integer, parameter  :: equinox = 2000
   real(real64), allocatable :: arr_2D(:)
 
   if (present(suffix)) then
@@ -558,11 +562,14 @@ contains
   if (merge_ok) then
      !--- make a backup file.
      if (par%save_backup) then
+        if (.not. allocated(fname_backup)) fname_backup = name_for_backup(get_output_stem(trim(filename)))
         filename2    = trim(fname_backup)//'_obs2D'//trim(filename_end)//trim(io_file_extension(par%file_format))
         call copy_file(trim(filename1), trim(filename2), status)
+        if (status /= 0) error stop 'Cannot write backup file '//trim(filename2)
      endif
 
      if (.not. allocated(arr_2D)) allocate(arr_2D, source=obs%scatt_heal_2D)
+     status = 0
      call io_open_old(iofh0,trim(filename1),status)
      call io_get_keyword(iofh0,'nphotons', nph1, status)
      nph2    = par%no_photons
@@ -587,7 +594,9 @@ contains
   endif
 
   !--- open FITS file for peel-off.
+  status = 0
   call io_open_new(iofh,trim(filename1),status)
+  if (status /= 0) error stop 'Cannot create output file '//trim(filename1)
 
   !--- write scattered data
   call io_append_image(iofh,obs%scatt_heal_2D,status,bitpix=par%out_bitpix)
@@ -693,11 +702,11 @@ contains
   character(len=*), optional, intent(in) :: suffix
   !--------------------
   type(io_file_type) :: iofh0, iofh
-  integer            :: status=0
-  character(len=128) :: filename1, filename2, filename_end
+  integer            :: status
+  character(len=:), allocatable :: filename1, filename2, filename_end
   logical            :: file_exist, merge_ok
   real(real64)       :: nph1, nph2, nph_tot
-  integer            :: equinox = 2000
+  integer, parameter  :: equinox = 2000
   real(real64), allocatable :: arr_3D(:,:)
 
   if (present(suffix)) then
@@ -723,11 +732,14 @@ contains
   if (merge_ok) then
      !--- make a backup file.
      if (par%save_backup) then
+        if (.not. allocated(fname_backup)) fname_backup = name_for_backup(get_output_stem(trim(filename)))
         filename2    = trim(fname_backup)//'_obs'//trim(filename_end)//trim(io_file_extension(par%file_format))
         call copy_file(trim(filename1), trim(filename2), status)
+        if (status /= 0) error stop 'Cannot write backup file '//trim(filename2)
      endif
 
      if (.not. allocated(arr_3D)) allocate(arr_3D, source=obs%scatt_heal)
+     status = 0
      call io_open_old(iofh0,trim(filename1),status)
      call io_get_keyword(iofh0,'nphotons', nph1, status)
      nph2    = par%no_photons
@@ -752,7 +764,9 @@ contains
   endif
 
   !--- open FITS file for peel-off.
+  status = 0
   call io_open_new(iofh,trim(filename1),status)
+  if (status /= 0) error stop 'Cannot create output file '//trim(filename1)
 
   !--- write scattered data
   call io_append_image(iofh,obs%scatt_heal,status,bitpix=par%out_bitpix)
@@ -870,8 +884,8 @@ contains
 
   !--------------------
   type(io_file_type) :: iofh0, iofh
-  integer            :: status=0
-  character(len=128) :: filename1, filename2
+  integer            :: status
+  character(len=:), allocatable :: filename1, filename2
   logical            :: file_exist, merge_ok
   integer            :: colnum
   integer            :: nph1, nph
@@ -890,10 +904,13 @@ contains
 
   if (merge_ok) then
      if (par%save_backup) then
+        if (.not. allocated(fname_backup)) fname_backup = name_for_backup(get_output_stem(trim(filename)))
         filename2    = trim(fname_backup)//'_allph'//trim(io_file_extension(par%file_format))
         call copy_file(trim(filename1), trim(filename2), status)
+        if (status /= 0) error stop 'Cannot write backup file '//trim(filename2)
      endif
 
+     status = 0
      call io_open_old(iofh0,trim(filename1),status)
      call io_move_to_next_section(iofh0,status)
      call io_get_keyword(iofh0,'NAXIS2', nph1, status)
@@ -1009,7 +1026,9 @@ contains
      endif
   endif
 
+  status = 0
   call io_open_new(iofh,trim(filename1),status)
+  if (status /= 0) error stop 'Cannot create output file '//trim(filename1)
   call io_append_table_column(iofh,'r',          all_ph%rp,         status,bitpix=par%out_bitpix)
   call io_append_table_column(iofh,'xfreq1',     all_ph%xfreq1,     status,bitpix=par%out_bitpix)
   call io_append_table_column(iofh,'xfreq2',     all_ph%xfreq2,     status,bitpix=par%out_bitpix)

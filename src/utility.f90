@@ -7,6 +7,7 @@ module utility
    public :: loop_divide
    public :: get_output_stem, get_base_input_name, get_extension
    public :: name_for_backup
+   public :: read_record
    public :: is_finite, finite
    public :: copy_file
    public :: time_stamp
@@ -109,21 +110,21 @@ contains
    end function strlowcase
    !------------------------------------------------
    function get_extension(str) result(res)
+   !--- The extension of the file name (the directory is not searched); for a
+   !--- compressed name ('x.fits.gz') the extension before '.gz' ('fits').
    character(len=*)  :: str
-   character(len=10) :: ext
-   character(len=:), allocatable :: str_tmp, res
-   integer :: ii, jj
-   str_tmp = trim(str)
-   jj  = len_trim(str_tmp)
-   ii  = index(str_tmp,'.', back=.true.)+1
-   ext = str_tmp(ii:jj)
-   !if (ext /= 'fits' .and. ext /= 'txt') then
-   if (ext /= 'fits' .and. ext /= 'txt' .and. ext /= 'dat') then
-      jj = ii-2
-      ii = index(str_tmp(:jj),'.',back=.true.)+1
-      if (ii > 1) ext = str_tmp(ii:jj)
+   character(len=:), allocatable :: name, res
+   integer :: i0, ii
+   name = trim(str)
+   i0   = index(name,'/', back=.true.)
+   name = name(i0+1:)
+   ii   = index(name,'.', back=.true.)
+   res  = name(ii+1:)
+   if (res == 'gz' .and. ii > 1) then
+      name = name(:ii-1)
+      ii   = index(name,'.', back=.true.)
+      res  = name(ii+1:)
    endif
-   res = trim(ext)
    end function get_extension
    !------------------------------------------------
    subroutine array_3D_indices(nx,ny,nz,loc,i,j,k)
@@ -250,39 +251,64 @@ contains
    end function get_output_stem
    !------------------------------------------------
    function get_base_input_name(filename) result(base_name)
-   character(len=*), intent(in) :: filename
-   character(len=128) :: base_name
+   !--- The file name without its directory, up to the first '.in' of the file
+   !--- name itself (a directory name is not searched); the whole file name
+   !--- when it holds no '.in'.
+   character(len=*), intent(in)  :: filename
+   character(len=:), allocatable :: base_name
    integer :: i1,i2
-   i1        = index(filename,'/', back=.true.)+1
-   i2        = index(filename,'.in')-1
+   i1 = index(filename,'/', back=.true.)+1
+   i2 = index(filename(i1:),'.in')
+   if (i2 == 0) then
+      i2 = len_trim(filename)
+   else
+      i2 = i1+i2-2
+   endif
    base_name = trim(filename(i1:i2))
-   return
    end function get_base_input_name
+   !------------------------------------------------
+   subroutine read_record(unit, record, status, msg)
+   !--- One formatted record of any length (status 0 at the end of the record).
+   use, intrinsic :: iso_fortran_env, only : iostat_eor
+   integer,                       intent(in)    :: unit
+   character(len=:), allocatable, intent(out)   :: record
+   integer,                       intent(out)   :: status
+   character(len=*),              intent(inout) :: msg
+   character(len=512) :: chunk
+   integer :: n
+   record = ''
+   do
+      read(unit,'(a)',advance='no',size=n,iostat=status,iomsg=msg) chunk
+      record = record//chunk(:n)
+      if (status == iostat_eor) then
+         status = 0
+         return
+      endif
+      if (status /= 0) return
+   enddo
+   end subroutine read_record
    !------------------------------------------------
    function name_for_backup(fname) result(fname_next)
    !--- this routine gives a name for backup file for a given base name of a fits
    !--- or hdf5 output file. For example, fname = 'DL19' for 'DL19.fits.gz' or
-   !--- 'DL19.h5'.  Returns the first <fname>_NN that doesn't collide with an
-   !--- existing file of either extension.
+   !--- 'DL19.h5'.  Returns the first <fname>_NN (NN = 01 to 99) that doesn't
+   !--- collide with an existing file of either extension; never fname itself,
+   !--- so a backup cannot overwrite the file it saves.
    implicit none
-   character(len=*), intent(in) :: fname
-   character(len=128)           :: filename, fname_next
+   character(len=*), intent(in)  :: fname
+   character(len=:), allocatable :: fname_next
+   character(len=3) :: number
    logical :: exists_fits, exists_h5
    integer :: i
 
-   do i = 0,99
-      if (i == 0) then
-         fname_next = trim(fname)
-      else
-         !write(fname_next,'(a,i3.3)') trim(fname)//'_',i
-         write(fname_next,'(a,i2.2)') trim(fname)//'_',i
-      endif
-      filename = trim(fname_next)//'.fits.gz'
-      inquire(file=trim(filename), exist=exists_fits)
-      filename = trim(fname_next)//'.h5'
-      inquire(file=trim(filename), exist=exists_h5)
-      if (.not. (exists_fits .or. exists_h5)) exit
+   do i = 1,99
+      write(number,'(a,i2.2)') '_',i
+      fname_next = trim(fname)//number
+      inquire(file=fname_next//'.fits.gz', exist=exists_fits)
+      inquire(file=fname_next//'.h5', exist=exists_h5)
+      if (.not. (exists_fits .or. exists_h5)) return
    enddo
+   error stop 'No free backup name: '//trim(fname)//'_01 to '//trim(fname)//'_99 are all taken'
    end function name_for_backup
    !------------------------------------------------
    subroutine copy_file(infile, outfile, ierr)
@@ -300,8 +326,9 @@ contains
       if (present(ierr)) ierr = ios
       return
    end if
+   !--- the copy never replaces an existing file (backups are created anew)
    open(newunit=u_out, file=trim(outfile), access='stream', form='unformatted', &
-        status='replace', action='write', iostat=ios)
+        status='new', action='write', iostat=ios)
    if (ios /= 0) then
       close(u_in)
       if (present(ierr)) ierr = ios

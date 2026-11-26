@@ -568,9 +568,11 @@ By default the placement requires the \emph{whole} clump to fit inside the
 shell, not just its center.  A clump of radius $r_c$ centered at distance
 $d$ from the box origin is accepted only when
 \begin{equation}
-   r_\mathrm{min} \;\le\; d - r_c \quad\text{and}\quad d + r_c \;\le\; R.
+   r_\mathrm{min} \;\le\; d - r_c \quad\text{and}\quad d + r_c \;\le\; R,
 \label{eq:fully_inside}
 \end{equation}
+where the inner condition applies only to a cavity ($r_\mathrm{min} > 0$):
+without one there is no inner boundary, and a clump may cover the center.
 This is controlled by the namelist switch
 \begin{lstlisting}
 par%clump_fully_inside = .true.   ! default
@@ -578,7 +580,8 @@ par%rmin               = -999     ! default (no inner cavity)
 \end{lstlisting}
 \begin{itemize}
 \item Uniform-radius case: the placement shell is inset on both sides --
-      from $[r_\mathrm{min},\,R]$ to $[r_\mathrm{min} + r_c,\,R - r_c]$ --
+      from $[r_\mathrm{min},\,R]$ to $[r_\mathrm{min} + r_c,\,R - r_c]$
+      ($[0,\,R - r_c]$ without a cavity) --
       so the box-rejection draw above samples uniformly inside the inset
       shell.  All accepted clumps automatically satisfy
       Eq.~\eqref{eq:fully_inside}; no sample-by-sample rejection is needed.
@@ -586,10 +589,17 @@ par%rmin               = -999     ! default (no inner cavity)
       \texttt{'constant'}): the inverse-CDF radial draw is built so that
       $n_\mathrm{cl}(r) = 0$ for $r < r_\mathrm{min}$, ensuring centers
       land in the shell automatically.  If
-      $d + r_c > R$ or $d - r_c < r_\mathrm{min}$, the sample is discarded
-      and a new pair is drawn.
-\item If $r_\mathrm{min} + 2 r_{c,\max} > R$ -- the shell is too narrow to
-      hold a single clump -- the run aborts with an error.  Likewise the
+      $d + r_c > R$ or (with a cavity) $d - r_c < r_\mathrm{min}$, the
+      sample is discarded and a new pair is drawn.
+\item Inside a cone (\texttt{cone\_opening} $\theta_\mathrm{cone}$) a clump
+      that covers the apex ($d \le r_c$) protrudes outside the cone and is
+      rejected.  The largest distance of a center from the cone wall is
+      $(R - r_c)\sin\theta_\mathrm{cone}$; for a constant radius with
+      $(R - r_c)\sin\theta_\mathrm{cone} \le r_c$ no clump fits, and the run
+      aborts before sampling.
+\item If $r_\mathrm{min} > 0$ and $r_\mathrm{min} + 2 r_{c,\max} \ge R$ -- the
+      shell is too narrow to hold a single clump -- the run aborts with an
+      error.  Likewise the
       run aborts if the largest possible clump radius exceeds $R$ (a steep
       \texttt{clump\_radius\_profile} would yield $r_c \ge R$ near the
       surface).
@@ -616,7 +626,8 @@ is on, the realized $f_\mathrm{vol}$ and $f_\mathrm{cov}$ fall slightly
 below the target whenever $r_c$ is a non-trivial fraction of $R -
 r_\mathrm{min}$, since the available placement volume shrinks from
 $\tfrac{4}{3}\pi (R^3 - r_\mathrm{min}^3)$ to
-$\tfrac{4}{3}\pi \bigl[(R-r_c)^3 - (r_\mathrm{min}+r_c)^3\bigr]$.
+$\tfrac{4}{3}\pi \bigl[(R-r_c)^3 - (r_\mathrm{min}+r_c)^3\bigr]$ with a cavity
+and $\tfrac{4}{3}\pi (R-r_c)^3$ without one.
 Specify a slightly larger $f_\mathrm{vol}$/$f_\mathrm{cov}$ if exact
 matching is required.
 
@@ -626,7 +637,8 @@ matching is required.
 do while (icl < N_clumps)
 
   !--- Step 1: draw candidate inside the shell [rmin, R]
-  !            (with R, rmin inset by r_c when clump_fully_inside)
+  !            (with R inset by r_c when clump_fully_inside, and
+  !             rmin too when there is a cavity)
   do
     xc = (2.0*rand() - 1.0) * R_outer
     yc = (2.0*rand() - 1.0) * R_outer

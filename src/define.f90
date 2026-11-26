@@ -285,7 +285,6 @@ public
      logical       :: xyz_symmetry    = .false.
      logical       :: xy_symmetry     = .false.
      logical       :: xy_periodic     = .false.
-     logical       :: z_symmetry      = .false.
      !--- 3 for 3D, 2 for cylinder, 1 for sphere, -1 for plane-parallel
      integer            :: geometry_JPa  = huge(1)
      character(len=128) :: geometry      = ''
@@ -390,20 +389,20 @@ public
      real(kind=wp)     :: clump_number_r0       = 0.0_wp
      real(kind=wp)     :: clump_radius_min      = -1.0_wp  ! optional clamp on r_cl(r); <0 = unset
      real(kind=wp)     :: clump_radius_max_in   = -1.0_wp  ! optional clamp on r_cl(r); <0 = unset
-     character(len=256):: clump_profile_file    = ''       ! tabulated profile (when any axis = 'file')
+     character(len=1024):: clump_profile_file    = ''       ! tabulated profile (when any axis = 'file')
      !--- if non-empty, init_clumps reads the clump population from this FITS
      !    file (typically produced by the standalone make_clumps.x driver) and
      !    skips internal RSA generation. The file must have the same column
      !    layout as `_clumps.fits.gz`: X/Y/Z [code units], VX/VY/VZ [km/s],
      !    R_CLUMP, RHOKAP, TEMP. Header keyword SPHERE_R must match par%rmax.
-     character(len=256):: clump_input_file      = ''
+     character(len=1024):: clump_input_file      = ''
      !--- grid type: 'car' = Cartesian (default), 'amr' = AMR octree, 'clump' = clump
      !    medium; equivalent to use_amr_grid / use_clump_medium (as in LaRT_v2.10)
      character(len=8)   :: grid_type       = 'car'
      !--- AMR grid parameters
      logical            :: use_amr_grid    = .false.
      character(len=128) :: amr_type        = 'generic'  ! 'generic' (RAMSES direct read removed; use converter)
-     character(len=256) :: amr_file        = ''        ! generic AMR file path
+     character(len=1024) :: amr_file        = ''        ! generic AMR file path
      integer            :: amr_snapnum     = 0         ! (deprecated) RAMSES snapshot number
      !--- Extended AMR physics parameters
      !    These control how LaRT computes physical quantities when optional
@@ -438,8 +437,8 @@ public
      !--- input/output filename related
      !--- par%out_file without its extension (directory kept); the stem of
      !--- every derived output file
-     character(len=128) :: base_name       = ''
-     character(len=128) :: out_file        = ''
+     character(len=1024) :: base_name       = ''
+     character(len=1024) :: out_file        = ''
      logical            :: out_merge       = .false.
      integer            :: out_bitpix      = 0    ! 0=auto, -32=float32, -64=float64
      !--- output file format: 'fits' (default; .fits.gz) or 'hdf5' (.h5).
@@ -512,23 +511,23 @@ public
      logical       :: h2_hi_width = .false.        ! benchmark: force H2 line to the H I Doppler
                                                    ! width (Neufeld point-in-sigma approx); default
                                                    ! .false. uses the physical (narrower) H2 width
-     character(len=128) :: h2_data_dir = ''        ! dir holding energy_X.dat (default: <exe>/data/h2)
+     character(len=1024) :: h2_data_dir = ''        ! dir holding energy_X.dat (default: <exe>/data/h2)
      !--- H2 weight bookkeeping (not inputs; accumulated per rank, MPI-reduced).
      real(kind=wp) :: W_H2abs  = 0.0_wp            ! Lya weight destroyed by H2 (fluorescence)
      real(kind=wp) :: W_H2scat = 0.0_wp            ! H2 resonance-scatter events (photon kept)
      !--- (pumping weights for each line live in h2_mod%W_H2pump; an allocatable field
      !--- here would break the params namelist read.)
-     character(len=128) :: scatt_mat_file = ''
-     character(len=128) :: line_prof_file = ''
+     character(len=1024) :: scatt_mat_file = ''
+     character(len=1024) :: line_prof_file = ''
      integer            :: line_prof_file_type = 0
      !--- external density file
-     character(len=128) :: input_field = ''
-     character(len=128) :: dens_file  = ''
-     character(len=128) :: temp_file  = ''
-     character(len=128) :: velo_file  = ''
-     character(len=128) :: emiss_file = ''
-     character(len=128) :: cart_file  = ''  ! all-in-one Cartesian grid file (HDF5/FITS)
-     character(len=128) :: star_file  = ''
+     character(len=1024) :: input_field = ''
+     character(len=1024) :: dens_file  = ''
+     character(len=1024) :: temp_file  = ''
+     character(len=1024) :: velo_file  = ''
+     character(len=1024) :: emiss_file = ''
+     character(len=1024) :: cart_file  = ''  ! all-in-one Cartesian grid file (HDF5/FITS)
+     character(len=1024) :: star_file  = ''
      integer            :: reduce_factor = 1
      integer            :: centering     = 0
      !--- number of scatterings, excutiona time, these are not input parameters.
@@ -958,5 +957,50 @@ contains
     vt = line%vtherm1 * sqrt(T)
     if (par%bturb > 0.0_wp) vt = sqrt(vt*vt + par%bturb*par%bturb)
   end function vtherm_total
+  !----------------------------------------------------------------
+  subroutine check_source_scales()
+  !--- The scale lengths that the source draws of generate_photon_* divide by
+  !--- must be finite and positive (their defaults are 0).
+  character(len=:), allocatable :: geometry
+  geometry = trim(par%source_geometry)
+  select case (geometry)
+  case ('gaussian', 'exponential')
+     if (.not. (par%source_zscale > 0.0_wp .and. par%source_zscale < huge(1.0_wp))) &
+        error stop 'par%source_zscale must be finite and positive for source_geometry = '''//geometry//''''
+  case ('exponential_sphere', 'exponential_cylinder', 'ssh')
+     if (.not. (par%source_rscale > 0.0_wp .and. par%source_rscale < huge(1.0_wp))) &
+        error stop 'par%source_rscale must be finite and positive for source_geometry = '''//geometry//''''
+  case ('sersic')
+     if (.not. (par%Reff > 0.0_wp .and. par%Reff < huge(1.0_wp))) &
+        error stop 'par%Reff must be finite and positive for source_geometry = ''sersic'''
+  end select
+  end subroutine check_source_scales
+  !----------------------------------------------------------------
+  subroutine set_source_radius()
+  !--- The radius of a source drawn inside a sphere or a cylinder: a given
+  !--- positive par%source_rmax, otherwise the radius par%rmax of the medium
+  !--- (Sersic sources: the smallest half size of a box). The whole box is
+  !--- source_geometry = 'uniform'. Called once the medium is known
+  !--- (read_input for Cartesian and clump grids, grid_create_amr for AMR).
+  character(len=:), allocatable :: geometry
+  geometry = trim(par%source_geometry)
+  if (par%source_rmax < 0.0_wp) par%source_rmax = par%rmax
+  if (geometry == 'sersic' .or. geometry == 'ssh') then
+     if (par%source_rmax <= 0.0_wp) then
+        if (par%rmax <= 0.0_wp) then
+           par%source_rmax = minval([par%xmax, par%ymax, par%zmax])
+        else
+           par%source_rmax = par%rmax
+        endif
+     endif
+  endif
+  select case (geometry)
+  case ('uniform_sphere', 'sphere', 'uniform_cylinder', 'cylinder', 'exponential_sphere', &
+        'exponential_cylinder', 'sersic', 'ssh')
+     if (.not. (par%source_rmax > 0.0_wp .and. par%source_rmax < huge(1.0_wp))) &
+        error stop 'source_geometry = '''//geometry//''' needs a positive par%source_rmax '// &
+                   '(or a spherical or cylindrical medium); source_geometry = ''uniform'' fills the box'
+  end select
+  end subroutine set_source_radius
   !------------------------------------------------------------
 end module define

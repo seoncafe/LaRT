@@ -345,11 +345,11 @@ contains
   character(len=*), optional, intent(in) :: suffix
   !--------------------
   type(io_file_type) :: iofh
-  integer            :: status=0
-  character(len=128) :: filename1, filename_end
+  integer            :: status
+  character(len=:), allocatable :: filename1, filename_end
   real(real64)       :: cd1_1, cd1_2, cd2_1, cd2_2
   real(real64)       :: crpix1, crpix2, crval1, crval2
-  integer            :: equinox = 2000
+  integer, parameter  :: equinox = 2000
 
   if (present(suffix)) then
      filename_end = trim(suffix)
@@ -361,7 +361,9 @@ contains
   filename1 = trim(get_output_stem(filename))//'_tau'//trim(filename_end)//trim(io_file_extension(par%file_format))
 
   !--- open FITS file.
+  status = 0
   call io_open_new(iofh,trim(filename1),status)
+  if (status /= 0) error stop 'Cannot create output file '//trim(filename1)
 
   !--- write Images for gas optical depth
   call io_append_image(iofh,obs%tau_gas,status,bitpix=par%out_bitpix)

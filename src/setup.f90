@@ -9,12 +9,15 @@ contains
   use line_mod
   use h2_mod, only: h2_init
   use qmc_mod, only: qmc_setup
+  use parameter_input_mod, only: parameter_group, check_character_keys
   use, intrinsic :: iso_fortran_env, only: int64
   use mpi
   implicit none
 
 ! local variables
-  character(len=128) :: model_infile, arg
+  character(len=:), allocatable :: model_infile, arg
+  character(len=256) :: msg
+  logical :: output_directory_exists
   integer :: unit
   integer :: ierr
   integer(int64), parameter :: nround_master_slave = 50
@@ -26,20 +29,21 @@ contains
   real(kind=wp) :: r0
   integer :: status
 
-  !--- Read in parameters from params.par using namelist command
+  !--- The input file holds one namelist group, &parameters.
   namelist /parameters/ par
 
-  !--- read parameters
-  if (command_argument_count() >= 1) then
-     call get_command_argument(1, model_infile)
-  else
-     call get_command_argument(0, arg)
-     write(*,*) 'Usage: ',trim(arg),' input_file.'
-     stop
+  if (command_argument_count() < 1) then
+     arg = command_argument(0)
+     error stop 'Usage: '//arg//' input_file'
   endif
-  !--- newunit specifier is instrodueced in Fortran 2008.
-  open(newunit=unit,file=trim(model_infile),status='old')
-  read(unit,parameters)
+  model_infile = command_argument(1)
+
+  open(newunit=unit,file=model_infile,status='old',action='read',iostat=status,iomsg=msg)
+  if (status /= 0) error stop 'Cannot open input file '//model_infile//': '//trim(msg)
+  call parameter_group(unit, model_infile)
+  read(unit,parameters,iostat=status,iomsg=msg)
+  if (status /= 0) error stop 'Input file '//model_infile//', group &parameters: '//trim(msg)
+  call check_character_keys(model_infile)
   close(unit)
 
   if (par%no_photons >= 1) par%nphotons = par%no_photons
@@ -64,6 +68,11 @@ contains
   if (par%use_clump_medium .and. trim(par%grid_type) == 'car') par%grid_type = 'clump'
   if (trim(par%grid_type) == 'clump') par%use_clump_medium = .true.
 
+  !--- The clump medium fills the whole sphere with open faces: the boundary
+  !--- options are rejected before any of them is reset below.
+  if (par%use_clump_medium .and. (par%xyz_symmetry .or. par%xy_symmetry .or. par%xy_periodic)) &
+     error stop 'xyz_symmetry, xy_symmetry and xy_periodic are not available with the clump medium'
+
   !--- deprecation: amr_type='ramses' is no longer supported in LaRT.x.
   !    Users must first convert RAMSES data to generic format via
   !    convert_ramses_to_generic.x or convert_ramses_to_generic.py.
@@ -75,7 +84,7 @@ contains
      write(6,'(a)') '  or the Python converter:'
      write(6,'(a)') '    python convert_ramses_to_generic.py  <repository> <snapnum> -o <output.h5>'
      write(6,'(a)') '  Then set par%amr_type = ''generic'' and par%amr_file = ''<output.h5>'''
-     stop 'amr_type = ''ramses'' is deprecated. Use the converter.'
+     error stop 'amr_type = ''ramses'' is deprecated. Use the converter.'
   end if
 
   !--- Normalize geometry string to a canonical value.
@@ -275,19 +284,24 @@ contains
   endif
 
   !--- external density, temperature, and velocity field files for TIGRESS model.
-  par%input_field  = trim(par%input_field)
   if (len_trim(par%input_field) > 0) then
+     call check_name_capacity('par%dens_file', trim(par%input_field)//'.dens.fits.gz', len(par%dens_file))
+     call check_name_capacity('par%temp_file', trim(par%input_field)//'.temp.fits.gz', len(par%temp_file))
+     call check_name_capacity('par%velo_file', trim(par%input_field)//'.velo.fits.gz', len(par%velo_file))
      par%dens_file = trim(par%input_field)//'.dens.fits.gz'
      par%temp_file = trim(par%input_field)//'.temp.fits.gz'
      par%velo_file = trim(par%input_field)//'.velo.fits.gz'
   endif
-  !--- minor bug-fixed, 2023.03.23
-  if (len_trim(par%dens_file) > 0 .and. get_extension(par%dens_file) == 'fits') then
-     call get_dimension(trim(par%dens_file),par%nx,par%ny,par%nz,par%xmax,par%ymax,par%zmax,status,reduce_factor=par%reduce_factor)
-     if (status /= 0 .and.  mpar%p_rank == 0) then
-        write(*,*) 'Density File ',trim(par%dens_file),' does not have Dimensional Information!'
-        write(*,*) 'You need to specify xmax, ymax, zmax, nx, ny, nz in input parameter file!'
-     endif
+  !--- the cell counts (and the half sizes, when the file has them) of a 3D
+  !--- density image, when that image supplies the grid: Cartesian grid,
+  !--- no all-in-one par%cart_file (which grid_create reads first), and the
+  !--- extensions that grid_create reads as an image.
+  if (trim(par%grid_type) == 'car' .and. len_trim(par%cart_file) == 0 .and. len_trim(par%dens_file) > 0) then
+     select case (get_extension(par%dens_file))
+     case ('fits', 'h5', 'hdf5')
+        call get_dimension(trim(par%dens_file),par%nx,par%ny,par%nz,par%xmax,par%ymax,par%zmax, &
+                           reduce_factor=par%reduce_factor)
+     end select
   endif
 
   !--- par%tau0 and par%N_HI are reagared to be par%taumax and par%N_HImax, respectively.
@@ -418,13 +432,10 @@ contains
      endif
      !--- default data directory: <executable dir>/data/h2
      if (len_trim(par%h2_data_dir) == 0) then
-        call get_command_argument(0, arg)
+        arg = command_argument(0)
         i = index(arg, '/', back=.true.)
-        if (i > 0) then
-           par%h2_data_dir = arg(1:i)//'data/h2'
-        else
-           par%h2_data_dir = 'data/h2'
-        endif
+        call check_name_capacity('par%h2_data_dir', arg(1:i)//'data/h2', len(par%h2_data_dir))
+        par%h2_data_dir = arg(1:i)//'data/h2'
      endif
      call h2_init(trim(par%h2_data_dir))
   endif
@@ -460,6 +471,9 @@ contains
   !    xy_periodic (slab) is excluded from the sphere case: the '' -> 'sphere'
   !    default mapping above would otherwise silently inflate a 1 x 1 x nz slab
   !    to an nz^3 sphere (rmax = xmax) and zero the density outside r > rmax.
+  !--- AMR: an explicit par%rmax is the source radius (the mesh sets the medium);
+  !--- taken before the rectangle branch below clears par%rmax.
+  if (par%use_amr_grid .and. par%source_rmax < 0.0_wp .and. par%rmax > 0.0_wp) par%source_rmax = par%rmax
   select case(trim(par%geometry))
   case ('sphere')
      if (.not. par%use_amr_grid .and. .not. par%xy_periodic) then
@@ -488,16 +502,8 @@ contains
   case ('rectangle')
      par%rmax = -1.0_wp
   end select
-  if (par%source_rmax < 0.0_wp) par%source_rmax = par%rmax
-  if (trim(par%source_geometry) == 'sersic' .or. trim(par%source_geometry) == 'ssh') then
-     if (par%source_rmax <= 0.0_wp) then
-        if (par%rmax <= 0.0_wp) then
-           par%source_rmax = minval([par%xmax, par%ymax, par%zmax])
-        else
-           par%source_rmax = par%rmax
-        endif
-     endif
-  endif
+  !--- source radius: AMR grids set it from the mesh in grid_create_amr.
+  if (.not. par%use_amr_grid) call set_source_radius()
 
 #if defined (CALCJ) || defined (CALCP) || defined (CALCPnew)
   !--- for Jx(x,y,z) and Pa(x,y,z)
@@ -529,6 +535,7 @@ contains
      par%sersic_m      = 1.0_wp
      par%Reff          = 1.67834607093866_wp * par%source_rscale
   endif
+  call check_source_scales()
 
   if (par%distance2cm < 0.0_wp) then
      select case(trim(par%distance_unit))
@@ -571,11 +578,27 @@ contains
      endif
   endif
 
+  !--- Output names. Without par%out_file the outputs are named after the input
+  !--- file and written in the launch directory. A given par%out_file keeps its
+  !--- directory: par%base_name is par%out_file without its extension, and every
+  !--- derived output is named from it.
   if (len_trim(par%out_file) == 0) then
-     par%base_name = trim(get_base_input_name(model_infile))
+     call check_name_capacity('par%base_name', get_base_input_name(model_infile), len(par%base_name))
+     par%base_name = get_base_input_name(model_infile)
+     call check_name_capacity('par%out_file', trim(par%base_name)//trim(io_file_extension(par%file_format)), &
+                              len(par%out_file))
      par%out_file  = trim(par%base_name)//trim(io_file_extension(par%file_format))
   else
      par%base_name = trim(get_output_stem(trim(par%out_file)))
+     if (len_trim(par%base_name) == 0) error stop 'par%out_file must name a file'
+     !--- the directory of the outputs must exist before the transport starts
+     !--- (the writers also stop when a file cannot be created).
+     i = index(par%base_name, '/', back=.true.)
+     if (i > 0) then
+        arg = par%base_name(:i)
+        inquire(file=arg//'.', exist=output_directory_exists)
+        if (.not. output_directory_exists) error stop 'Output directory does not exist: '//arg
+     endif
      !--- par%file_format is authoritative.  If par%out_file carries a
      !    different extension than par%file_format implies, rewrite the
      !    extension (preserving the directory prefix) and warn the user.
@@ -583,7 +606,8 @@ contains
      !    in one format and derived files (peeloff, sightline, ...) in
      !    another, since the derived names always use par%file_format.
      block
-       character(len=128) :: expected_ext, current_ext, new_out_file
+       character(len=8) :: expected_ext, current_ext
+       character(len=:), allocatable :: new_out_file
        expected_ext = io_file_extension(par%file_format)
        !-- Determine the current extension by name (incl. compound '.fits.gz').
        if (len_trim(par%out_file) >= 8) then
@@ -605,11 +629,12 @@ contains
        if (trim(current_ext) /= trim(expected_ext)) then
           !-- par%base_name keeps the directory of par%out_file
           new_out_file = trim(par%base_name)//trim(expected_ext)
+          call check_name_capacity('par%out_file', new_out_file, len(par%out_file))
           if (mpar%p_rank == 0) then
              write(*,'(a)')  '---'
              write(*,'(4a)') 'WARNING: par%out_file (', trim(par%out_file), &
                   ') does not match par%file_format = ', trim(par%file_format)
-             write(*,'(2a)') '         Overriding par%out_file to: ', trim(new_out_file)
+             write(*,'(2a)') '         Overriding par%out_file to: ', new_out_file
              write(*,'(a)')  '         (set par%file_format explicitly to suppress this warning.)'
              write(*,'(a)')  '---'
           endif
@@ -633,6 +658,33 @@ contains
   endif
 
   return
+  contains
+  subroutine check_name_capacity(key, name, capacity)
+  !--- Stops when a composed name does not fit its key.
+  character(len=*), intent(in) :: key, name
+  integer,          intent(in) :: capacity
+  if (len_trim(name) <= capacity) return
+  write(msg,'(a,i0,a,i0,a)') ' has ',len_trim(name),' characters; the capacity of the key is ',capacity, &
+     ' (set a shorter par%out_file or rename the input file)'
+  error stop 'Name too long for '//key//': '//trim(name)//trim(msg)
+  end subroutine check_name_capacity
+  function command_argument(i) result(argument)
+  !--- Command argument i at its full length.
+  integer, intent(in) :: i
+  character(len=:), allocatable :: argument
+  integer :: n, status
+  call get_command_argument(i, length=n, status=status)
+  if (status /= 0) then
+     write(msg,'(a,i0,a,i0)') 'Cannot retrieve command argument ',i,': status ',status
+     error stop trim(msg)
+  endif
+  allocate(character(len=n) :: argument)
+  if (n > 0) call get_command_argument(i, argument, status=status)
+  if (status /= 0) then
+     write(msg,'(a,i0,a,i0)') 'Cannot retrieve command argument ',i,': status ',status
+     error stop trim(msg)
+  endif
+  end function command_argument
   end subroutine read_input
   !---------------------------------------
   subroutine setup_scattering_matrix(scatt_mat_file)

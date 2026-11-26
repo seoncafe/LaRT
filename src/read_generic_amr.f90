@@ -21,6 +21,7 @@ module read_generic_amr_mod
   !-----------------------------------------------------------------------
   use define
   use iofile_mod
+  use utility, only: read_record
   use, intrinsic :: iso_fortran_env, only: int32
   implicit none
   private
@@ -88,9 +89,10 @@ contains
     !   distance2cm = <value>  : 1 data unit = value cm  (overrides distance_unit)
     ! par%distance2cm is always set by setup_v2c before this routine is called.
     real(wp) :: x, y, z, nH, T, vx, vy, vz
-    integer  :: lv, n, unit, ios
+    integer  :: lv, n, unit, ios, first
     real(wp) :: bl
-    character(len=512) :: linebuf
+    character(len=:), allocatable :: linebuf
+    character(len=256) :: msg
     character(len=:), allocatable :: resolved
 
     ! If `filename` carries no extension, try `.h5`, `.fits.gz`, `.fits`,
@@ -110,38 +112,38 @@ contains
     end if
 
     ! --- Text format ---
-    unit = 51
-    open(unit, file=resolved, status='old', action='read', iostat=ios)
-    if (ios /= 0) then
-      write(6,'(a,a)') 'generic_amr_read: cannot open file: ', resolved
-      stop 'generic_amr_read: cannot open file'
-    end if
+    open(newunit=unit, file=resolved, status='old', action='read', iostat=ios)
+    if (ios /= 0) error stop 'generic_amr_read: cannot open file '//resolved
 
-    !--- header: lines starting with '#' (and blank lines) are skipped.
+    !--- header: blank records and '#' or '!' comments are skipped.
     !--- Accepts either the legacy single header line "<nleaf> <boxlen>"
     !--- or keyword header lines "BOXLEN <value>" / "NLEAF <n>" in any order.
     n  = 0
     bl = -1.0_wp
+    !--- one physical record at a time, of any length (read_record)
     do
-      read(unit, '(a)', iostat=ios) linebuf
+      call read_record(unit, linebuf, ios, msg)
       if (ios /= 0) exit
-      linebuf = adjustl(linebuf)
-      if (len_trim(linebuf) == 0 .or. linebuf(1:1) == '#') cycle
+      !--- blank records and '#' or '!' comments (after spaces or tabs) are skipped
+      first = verify(linebuf, ' '//achar(9))
+      if (first == 0) cycle
+      if (scan(linebuf(first:first), '#!') > 0) cycle
+      linebuf = linebuf(first:)//'      '
       if (linebuf(1:6) == 'BOXLEN' .or. linebuf(1:6) == 'boxlen') then
         read(linebuf(7:), *, iostat=ios) bl
-        if (ios /= 0) stop 'generic_amr_read: cannot parse BOXLEN header'
+        if (ios /= 0) error stop 'generic_amr_read: cannot parse BOXLEN header'
       else if (linebuf(1:5) == 'NLEAF' .or. linebuf(1:5) == 'nleaf') then
         read(linebuf(6:), *, iostat=ios) n
-        if (ios /= 0) stop 'generic_amr_read: cannot parse NLEAF header'
+        if (ios /= 0) error stop 'generic_amr_read: cannot parse NLEAF header'
       else
         !--- legacy header line: "<nleaf> <boxlen>"
         read(linebuf, *, iostat=ios) n, bl
-        if (ios /= 0) stop 'generic_amr_read: cannot parse text header'
+        if (ios /= 0) error stop 'generic_amr_read: cannot parse text header'
       end if
       if (n > 0 .and. bl > 0.0_wp) exit
     end do
     if (n <= 0 .or. bl <= 0.0_wp) &
-      stop 'generic_amr_read: text header must provide NLEAF and BOXLEN'
+      error stop 'generic_amr_read: text header must provide NLEAF and BOXLEN'
     nleaf       = n
     boxlen_phys = bl          ! in code units (kpc, pc, au, or cm) as written in the file
 
@@ -151,12 +153,17 @@ contains
     !--- data rows (comment / blank lines allowed between rows)
     n = 0
     do while (n < nleaf)
-      read(unit, '(a)', iostat=ios) linebuf
+      call read_record(unit, linebuf, ios, msg)
       if (ios /= 0) exit
-      linebuf = adjustl(linebuf)
-      if (len_trim(linebuf) == 0 .or. linebuf(1:1) == '#') cycle
+      first = verify(linebuf, ' '//achar(9))
+      if (first == 0) cycle
+      if (scan(linebuf(first:first), '#!') > 0) cycle
       read(linebuf, *, iostat=ios) x, y, z, lv, nH, T, vx, vy, vz
-      if (ios /= 0) exit
+      if (ios /= 0) then
+        write(6,'(a,i0,a)') 'generic_amr_read: leaf record ', n+1, ' does not hold the nine values x y z level nH T vx vy vz:'
+        write(6,'(2a)') '  ', linebuf
+        error stop 'generic_amr_read: invalid leaf record in '//resolved
+      end if
       n             = n + 1
       xleaf(n)      = x   ! code units; caller converts to cm via distance2cm
       yleaf(n)      = y
@@ -170,7 +177,7 @@ contains
     end do
     if (n /= nleaf) then
       write(6,'(a,i0,a,i0)') 'generic_amr_read: expected ', nleaf, ' rows, got ', n
-      stop 'generic_amr_read: truncated text file'
+      error stop 'generic_amr_read: truncated text file'
     end if
     close(unit)
 
@@ -219,17 +226,17 @@ contains
 
     status = 0
     call io_open_old(iofh, trim(filename), status)
-    if (status /= 0) stop 'generic_amr_read_binary: cannot open file'
+    if (status /= 0) error stop 'generic_amr_read_binary: cannot open file'
 
     call io_move_to_next_section(iofh, status)
-    if (status /= 0) stop 'generic_amr_read_binary: cannot move to binary table HDU'
+    if (status /= 0) error stop 'generic_amr_read_binary: cannot move to binary table HDU'
 
     call io_get_keyword(iofh, 'NAXIS2', nleaf_i4, status)
-    if (status /= 0) stop 'generic_amr_read_binary: cannot read NAXIS2'
+    if (status /= 0) error stop 'generic_amr_read_binary: cannot read NAXIS2'
 
     boxlen_phys = 0.0_wp
     call io_get_keyword(iofh, 'BOXLEN',  boxlen_phys, status)
-    if (status /= 0) stop 'generic_amr_read_binary: cannot read BOXLEN'
+    if (status /= 0) error stop 'generic_amr_read_binary: cannot read BOXLEN'
 
     ! Default origin = centered box (-boxlen/2) when the header is missing.
     origin_x  = -0.5_wp * boxlen_phys
@@ -258,7 +265,7 @@ contains
     call io_read_table_column(iofh, 7, vx_cgs,        status)
     call io_read_table_column(iofh, 8, vy_cgs,        status)
     call io_read_table_column(iofh, 9, vz_cgs,        status)
-    if (status /= 0) stop 'generic_amr_read_binary: cannot read mandatory table columns'
+    if (status /= 0) error stop 'generic_amr_read_binary: cannot read mandatory table columns'
 
     if (present(origin_x_out)) origin_x_out = origin_x
     if (present(origin_y_out)) origin_y_out = origin_y

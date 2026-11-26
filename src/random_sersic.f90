@@ -242,7 +242,7 @@ contains
   end do
   if (i > ITMAX) then
      print*,'a too large, ITMAX too small in gcf'
-     stop
+     error stop
   endif
   if (present(gln)) then
      gln = gammln(a)
@@ -277,7 +277,7 @@ contains
   end do
   if (n > ITMAX) then
      print*,'a too large, ITMAX too small in gser'
-     stop
+     error stop
   endif
   if (present(gln)) then
      gln  = gammln(a)

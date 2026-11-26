@@ -51,7 +51,7 @@ contains
     call io_open_old(iofh, trim(filename), status)
     if (status /= 0) then
        write(6,'(a,a)') 'cartesian_grid_read_header: cannot open file: ', trim(filename)
-       stop 'cartesian_grid_read_header: cannot open file'
+       error stop 'cartesian_grid_read_header: cannot open file'
     endif
 
     ! Scan sections to find the one carrying BOXLEN (order-independent).
@@ -80,16 +80,16 @@ contains
        status = 0; call io_get_keyword(iofh, 'UNITLCGS', unit_l_cgs, status)
        if (status /= 0) unit_l_cgs = 0.0_wp
        status = 0; call io_get_keyword(iofh, 'NAXIS1', nx, status)
-       if (status /= 0) stop 'cartesian_grid_read_header: cannot read NAXIS1'
+       if (status /= 0) error stop 'cartesian_grid_read_header: cannot read NAXIS1'
        status = 0; call io_get_keyword(iofh, 'NAXIS2', ny, status)
-       if (status /= 0) stop 'cartesian_grid_read_header: cannot read NAXIS2'
+       if (status /= 0) error stop 'cartesian_grid_read_header: cannot read NAXIS2'
        status = 0; call io_get_keyword(iofh, 'NAXIS3', nz, status)
-       if (status /= 0) stop 'cartesian_grid_read_header: cannot read NAXIS3'
+       if (status /= 0) error stop 'cartesian_grid_read_header: cannot read NAXIS3'
     endif
 
     call io_close(iofh, status)
 
-    if (.not. found) stop 'cartesian_grid_read_header: BOXLEN not found in any section'
+    if (.not. found) error stop 'cartesian_grid_read_header: BOXLEN not found in any section'
   end subroutine cartesian_grid_read_header
 
   subroutine cartesian_grid_read(filename, &
@@ -119,7 +119,7 @@ contains
     call io_open_old(iofh, trim(filename), status)
     if (status /= 0) then
        write(6,'(a,a)') 'cartesian_grid_read: cannot open file: ', trim(filename)
-       stop 'cartesian_grid_read: cannot open file'
+       error stop 'cartesian_grid_read: cannot open file'
     endif
 
     ! Scan all sections by EXTNAME (order-independent).
@@ -139,7 +139,7 @@ contains
        ! Move to first real section.
        status = 0
        call io_move_to_next_section(iofh, status)
-       if (status /= 0) stop 'cartesian_grid_read: no sections in file'
+       if (status /= 0) error stop 'cartesian_grid_read: no sections in file'
     endif
 
     ! Now we are at the first valid section.  Scan all sections.
@@ -158,11 +158,11 @@ contains
              status = 0; call io_get_keyword(iofh, 'UNITLCGS', unit_l_cgs, status)
              if (status /= 0) unit_l_cgs = 0.0_wp
              status = 0; call io_get_keyword(iofh, 'NAXIS1', n1, status)
-             if (status /= 0) stop 'cartesian_grid_read: cannot read NAXIS1'
+             if (status /= 0) error stop 'cartesian_grid_read: cannot read NAXIS1'
              status = 0; call io_get_keyword(iofh, 'NAXIS2', n2, status)
-             if (status /= 0) stop 'cartesian_grid_read: cannot read NAXIS2'
+             if (status /= 0) error stop 'cartesian_grid_read: cannot read NAXIS2'
              status = 0; call io_get_keyword(iofh, 'NAXIS3', n3, status)
-             if (status /= 0) stop 'cartesian_grid_read: cannot read NAXIS3'
+             if (status /= 0) error stop 'cartesian_grid_read: cannot read NAXIS3'
              nx = n1; ny = n2; nz = n3
           endif
        endif
@@ -222,12 +222,12 @@ contains
     call io_close(iofh, status)
 
     ! Verify mandatory arrays were found
-    if (.not. got_header)      stop 'cartesian_grid_read: BOXLEN not found in any section'
-    if (.not. allocated(gasDen)) stop 'cartesian_grid_read: gasDen section not found'
-    if (.not. allocated(T_arr))  stop 'cartesian_grid_read: T section not found'
-    if (.not. allocated(vx_arr)) stop 'cartesian_grid_read: vx section not found'
-    if (.not. allocated(vy_arr)) stop 'cartesian_grid_read: vy section not found'
-    if (.not. allocated(vz_arr)) stop 'cartesian_grid_read: vz section not found'
+    if (.not. got_header)      error stop 'cartesian_grid_read: BOXLEN not found in any section'
+    if (.not. allocated(gasDen)) error stop 'cartesian_grid_read: gasDen section not found'
+    if (.not. allocated(T_arr))  error stop 'cartesian_grid_read: T section not found'
+    if (.not. allocated(vx_arr)) error stop 'cartesian_grid_read: vx section not found'
+    if (.not. allocated(vy_arr)) error stop 'cartesian_grid_read: vy section not found'
+    if (.not. allocated(vz_arr)) error stop 'cartesian_grid_read: vz section not found'
   end subroutine cartesian_grid_read
 
 end module read_cartesian_grid_mod

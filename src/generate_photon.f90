@@ -68,7 +68,11 @@ contains
   case ('gaussian')
      photon%x = grid%xrange*rand_number()+grid%xmin
      photon%y = grid%yrange*rand_number()+grid%ymin
-     photon%z = par%source_zscale/sqrt(2.0_wp)*rand_gauss()
+     !--- the Gaussian layer is confined to the simulated volume (a reduced xyz-symmetric grid starts at z = 0; the draw is folded later)
+     do
+        photon%z = par%source_zscale/sqrt(2.0_wp)*rand_gauss()
+        if (photon%z >= merge(-grid%zmax, grid%zmin, par%xyz_symmetry) .and. photon%z <= grid%zmax) exit
+     enddo
      call setup_isotropic_injection(grid,photon)
   case ('exponential')
      photon%x = grid%xrange*rand_number()+grid%xmin

@@ -118,6 +118,13 @@ and how to choose between them.
 
 Input files use Fortran \emph{namelist} syntax.  All parameters are prefixed with
 \texttt{par\%} and collected in a single \texttt{\&parameters} block.
+Comments may precede the block; any other text before it or after its closing
+slash stops the run.  A character value longer than its key, or one that fills
+all characters of its key, stops the run with the key name and both lengths
+(file-name keys hold 1024 characters).  Every input or output error ends the
+run with a nonzero exit status, including an output file that cannot be
+created; a directory of \parm{out\_file} that does not exist stops the run
+before the transport.
 
 \begin{lstlisting}
 &parameters
@@ -249,13 +256,13 @@ Parameter & Default & Description \\
 Value & Description \\
 \midrule
 \texttt{'point'} & Point source at $(\parm{xs\_point},\,\parm{ys\_point},\,\parm{zs\_point})$; default $(0,0,0)$ \\
-\texttt{'uniform'} & Uniform volume emissivity throughout the grid (or inside \parm{source\_rmax}) \\
+\texttt{'uniform'} & Uniform volume emissivity throughout the grid box \\
 \texttt{'uniform\_sphere'} & Uniform within a sphere of radius \parm{source\_rmax} \\
 \texttt{'uniform\_xy'} & Uniform in the $z=0$ plane \\
-\texttt{'gaussian'} & Gaussian: $\exp(-r^2/2\sigma_r^2)\exp(-z^2/2\sigma_z^2)$; widths \parm{source\_rscale}, \parm{source\_zscale} \\
-\texttt{'exponential'} & Exponential disc: $\exp(-r/r_s)\exp(-|z|/z_s)$; scales \parm{source\_rscale}, \parm{source\_zscale} \\
-\texttt{'exponential\_sphere'} & Exponential clipped to sphere of radius \parm{source\_rmax} \\
-\texttt{'exponential\_cylinder'} & Exponential clipped to a cylinder \\
+\texttt{'gaussian'} & Gaussian layer: uniform in $x,y$ over the box, $\exp(-z^2/z_s^2)$ in $z$ inside the box; $z_s =$ \parm{source\_zscale} \\
+\texttt{'exponential'} & Exponential layer: uniform in $x,y$ over the box, $\exp(-|z|/z_s)$ for $|z| \le$ \parm{zmax}; $z_s =$ \parm{source\_zscale} \\
+\texttt{'exponential\_sphere'} & $\exp(-r/r_s)$ inside the sphere of radius \parm{source\_rmax}; $r_s =$ \parm{source\_rscale} \\
+\texttt{'exponential\_cylinder'} & $\exp(-R/r_s)$ inside the cylinder radius \parm{source\_rmax}, times $\exp(-|z|/z_s)$ ($z_s =$ \parm{source\_zscale}; uniform in $z$ when $z_s \le 0$) \\
 \texttt{'sersic'} / \texttt{'ssh'} & S\'{e}rsic profile; index \parm{sersic\_m}, half-light radius \parm{Reff} \\
 \texttt{'diffuse\_emissivity'} & 3-D emissivity read from \parm{emiss\_file} \\
 \texttt{'star\_file'} & Individual point sources from text file \parm{star\_file} (columns: $x,y,z,L$) \\
@@ -271,15 +278,24 @@ Associated parameters:
 Parameter & Default & Description \\
 \midrule
 \parm{xs\_point}, \parm{ys\_point}, \parm{zs\_point} & 0.0 & Point source position (code units) \\
-\parm{source\_rmax}   & $-999$ & Outer truncation radius for extended sources \\
-\parm{source\_rscale} & $-999$ & Radial scale length \\
+\parm{source\_rmax}   & $-999$ & Radius of the spherical and cylindrical sources (default: \parm{rmax} of the medium) \\
+\parm{source\_rscale} & 0.0   & Radial scale length \\
 \parm{source\_zscale} & 0.0   & Vertical scale height \\
-\parm{sersic\_m}      & 4.0   & S\'{e}rsic index \\
-\parm{Reff}           & 1.0   & Effective (half-light) radius \\
+\parm{sersic\_m}      & 1.0   & S\'{e}rsic index \\
+\parm{Reff}           & 0.0   & Effective (half-light) radius \\
 \parm{comoving\_source} & \texttt{.true.} & Source photons co-moving with the local gas \\
 \bottomrule
 \end{tabular}
 \end{center}
+
+The Gaussian and exponential layers need a positive \parm{source\_zscale}, and
+\texttt{'exponential\_sphere'}, \texttt{'exponential\_cylinder'} and
+\texttt{'ssh'} a positive \parm{source\_rscale} (\texttt{'sersic'}: a positive
+\parm{Reff}).  The sources drawn inside \parm{source\_rmax}
+(\texttt{'uniform\_sphere'}, \texttt{'uniform\_cylinder'}, the exponential
+sphere and cylinder, \texttt{'sersic'}/\texttt{'ssh'}) stop the run when no
+positive radius is given or implied by the medium; \texttt{'uniform'} fills the
+box.  On AMR grids the default radius is that of the sphere of the mesh.
 
 \subsection{Spectral Type}
 \label{sec:spectral_type}
@@ -1232,7 +1248,7 @@ Parameter & Default & Description \\
 \parm{save\_clump\_info} & \texttt{.false.} & Write clump positions and velocities to a FITS binary table \\
 \parm{clump\_input\_file}& \texttt{''} & If non-empty, load the clump population from this FITS file (see \S\ref{sec:make_clumps}) instead of generating it internally \\
 \parm{cone\_opening}    & 0.0  & Biconical outflow half-opening angle [degrees]. When $>0$, clumps are placed only inside the bicone (both hemispheres). With \parm{clump\_fully\_inside}, clumps are additionally rejected if they protrude outside the cone boundary. \\
-\parm{clump\_fully\_inside} & \texttt{.true.} & If \texttt{.true.} (default), reject any candidate whose outermost edge would protrude past the outer sphere ($d_\text{center} + r_c > R$) or into the inner cavity ($d_\text{center} - r_c < r_\text{min}$); if \texttt{.false.}, restore the legacy behavior in which only the center is required to lie in $[r_\text{min},\,R]$ \\
+\parm{clump\_fully\_inside} & \texttt{.true.} & If \texttt{.true.} (default), reject any candidate whose outermost edge would protrude past the outer sphere ($d_\text{center} + r_c > R$) or, when there is a cavity ($r_\text{min} > 0$), into it ($d_\text{center} - r_c < r_\text{min}$); without a cavity a clump may cover the center.  Inside a cone a clump covering the apex is rejected, and a constant clump radius with $(R - r_c)\sin\theta_\text{cone} \le r_c$ stops the run; if \texttt{.false.}, restore the legacy behavior in which only the center is required to lie in $[r_\text{min},\,R]$ \\
 \parm{clump\_allow\_overlap} & \texttt{.false.} & If \texttt{.true.}, skip RSA overlap rejection during internal generation: clumps are placed at uniformly random positions.  After placement \texttt{check\_has\_overlap()} is called automatically; if any overlapping pair is found the overlap-aware raytrace is engaged.  See \S\ref{sec:clump_overlap} \\
 \bottomrule
 \end{tabular}
@@ -1245,7 +1261,7 @@ For the opacity of each clump, specify \emph{one} of \parm{clump\_tau0}, \parm{c
 \end{sloppypar}
 
 \begin{sloppypar}
-When \parm{rmin} is set, \parm{clump\_f\_vol} and \parm{clump\_f\_cov} are interpreted relative to the shell volume $V_\text{shell} = \tfrac{4}{3}\pi (R^3 - r_\text{min}^3)$ and the shell sightline factor $R^2 + R\, r_\text{min} + r_\text{min}^2$.  With \parm{rmin} unset (default $-999$, treated as $0$) these reduce exactly to the original $(R/r_c)^3$ and $(R/r_c)^2$ formulas, preserving prior runs.  When \parm{clump\_fully\_inside} is on, the realized filling factors fall slightly below the requested target whenever $r_c$ is a non-trivial fraction of $R - r_\text{min}$, since the available placement volume shrinks from $\tfrac{4}{3}\pi (R^3 - r_\text{min}^3)$ to $\tfrac{4}{3}\pi \bigl[(R-r_c)^3 - (r_\text{min}+r_c)^3\bigr]$.  Specify a slightly larger target if exact matching is required.  See the \emph{Clumpy Medium Algorithm Description} document, ``Fully-Inside Constraint'' subsection, for the placement details.
+When \parm{rmin} is set, \parm{clump\_f\_vol} and \parm{clump\_f\_cov} are interpreted relative to the shell volume $V_\text{shell} = \tfrac{4}{3}\pi (R^3 - r_\text{min}^3)$ and the shell sightline factor $R^2 + R\, r_\text{min} + r_\text{min}^2$.  With \parm{rmin} unset (default $-999$, treated as $0$) these reduce exactly to the original $(R/r_c)^3$ and $(R/r_c)^2$ formulas, preserving prior runs.  When \parm{clump\_fully\_inside} is on, the realized filling factors fall slightly below the requested target whenever $r_c$ is a non-trivial fraction of $R - r_\text{min}$, since the available placement volume shrinks from $\tfrac{4}{3}\pi (R^3 - r_\text{min}^3)$ to $\tfrac{4}{3}\pi \bigl[(R-r_c)^3 - (r_\text{min}+r_c)^3\bigr]$ with a cavity and $\tfrac{4}{3}\pi (R-r_c)^3$ without one.  Specify a slightly larger target if exact matching is required.  See the \emph{Clumpy Medium Algorithm Description} document, ``Fully-Inside Constraint'' subsection, for the placement details.
 \end{sloppypar}
 
 \subsection{Spatially-varying clump properties}
@@ -2024,7 +2040,7 @@ Parameter & Default & Description \\
 \parm{file\_format} & \texttt{'hdf5'} & Output container: \texttt{'hdf5'} ($\to$ \texttt{.h5}) or \texttt{'fits'} ($\to$ \texttt{.fits.gz}); see \S\ref{sec:fileformats} \\
 \parm{out\_file}   & \texttt{''} & Output file name (defaults to \texttt{<input>.h5}; extension is corrected to match \parm{file\_format} with a warning); derived files are written next to it \\
 \parm{out\_merge}  & \texttt{.false.} & Accumulate into existing output instead of overwriting \\
-\parm{save\_backup} & \texttt{.false.} & On merge, copy the prior output to \texttt{<base>\_NN.\{h5,fits.gz\}} before overwriting \\
+\parm{save\_backup} & \texttt{.false.} & On merge, copy the prior output to \texttt{<base>\_NN.\{h5,fits.gz\}} (first free NN from 01 to 99; the run stops when all are taken) before overwriting \\
 \parm{out\_bitpix} & $0$ & Storage precision: $0$\,=\,auto (dynamic-range driven), $-32$\,=\,float32, $-64$\,=\,float64 \\
 \parm{save\_Jin}   & \texttt{.false.} & Save injected spectrum \\
 \parm{save\_Jabs}  & \texttt{.false.} & Save dust-absorbed spectrum \\

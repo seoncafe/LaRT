@@ -154,7 +154,7 @@ program convert_ramses_to_generic
 
   status = 0
   call io_open_new(iofh, trim(output_file), status)
-  if (status /= 0) stop 'convert_ramses_to_generic: cannot create output file'
+  if (status /= 0) error stop 'convert_ramses_to_generic: cannot create output file'
 
   ! Mandatory 9 columns
   call io_write_table_column(iofh, 'x',      xleaf,         status)
@@ -200,7 +200,7 @@ program convert_ramses_to_generic
   call io_put_keyword(iofh, 'UNITPOS', trim(output_unit),       'Position unit in table', status)
 
   call io_close(iofh, status)
-  if (status /= 0) stop 'convert_ramses_to_generic: error while closing output file'
+  if (status /= 0) error stop 'convert_ramses_to_generic: error while closing output file'
 
   write(*,'(a)') 'Converted RAMSES snapshot to generic format'
   write(*,'(a)') '  repository : '//trim(repository)
@@ -304,7 +304,7 @@ contains
     case ('au')
       unit2cm = au2cm
     case default
-      stop 'convert_ramses_to_generic: unsupported unit'
+      error stop 'convert_ramses_to_generic: unsupported unit'
     end select
   end subroutine get_unit_scale
 

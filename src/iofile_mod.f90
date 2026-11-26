@@ -24,7 +24,7 @@ module iofile_mod
      integer            :: format    = IO_FMT_FITS
      integer            :: unit      = -1
      integer            :: cur_hdu   = 1
-     character(len=256) :: filename  = ''
+     character(len=:), allocatable :: filename
      logical            :: writable  = .false.
      type(hdf5_state_type), allocatable :: hdf5
   end type io_file_type
@@ -173,7 +173,7 @@ contains
     do i = 1, size(exts)
       write(6,'(a,a)') '  ', trim(filename) // trim(exts(i))
     end do
-    stop 'io_resolve_filename: file not found'
+    error stop 'io_resolve_filename: file not found'
   end function io_resolve_filename
 
 !=============================================================================
@@ -189,6 +189,8 @@ contains
     file%format   = io_detect_format(fname)
     select case (file%format)
     case (IO_FMT_FITS)
+       !--- CFITSIO holds a file name of at most 1024 characters.
+       if (len_trim(fname) > 1024) error stop 'FITS output name exceeds 1024 characters: '//trim(fname)
        call fits_open_new(file%unit, fname, status)
     case (IO_FMT_HDF5)
        if (.not. allocated(file%hdf5)) allocate(file%hdf5)

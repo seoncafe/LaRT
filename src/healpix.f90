@@ -53,7 +53,7 @@ contains
 !-----------------------------------------------------------------------
  if (nside.lt.1 .or. nside.gt.ns_max) then
     write(*,*) 'nside out of range'
-    stop
+    error stop
  endif
 
  dnorm = sqrt(vx**2+vy**2+vz**2)

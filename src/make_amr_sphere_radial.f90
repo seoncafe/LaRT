@@ -122,7 +122,7 @@ program make_amr_sphere_radial
   ! Write output
   status = 0
   call io_open_new(iofh, trim(output_file), status)
-  if (status /= 0) stop 'make_amr_sphere_radial: cannot create output file'
+  if (status /= 0) error stop 'make_amr_sphere_radial: cannot create output file'
 
   call io_write_table_column(iofh, 'x',      xleaf(1:nleaf),      status)
   call io_write_table_column(iofh, 'y',      yleaf(1:nleaf),      status)
@@ -141,7 +141,7 @@ program make_amr_sphere_radial
   call io_put_keyword(iofh, 'NLEAF',   int(nleaf, int32),   'Number of leaf cells', status)
 
   call io_close(iofh, status)
-  if (status /= 0) stop 'make_amr_sphere_radial: error closing output file'
+  if (status /= 0) error stop 'make_amr_sphere_radial: error closing output file'
 
   write(*,'(a,i0,a,a)') 'Written ', nleaf, ' leaf cells to ', trim(output_file)
   call print_lart_hint()
@@ -563,7 +563,7 @@ contains
         call print_usage(); stop
       case default
         write(*,'(a,a)') 'Unknown argument: ', trim(arg)
-        call print_usage(); stop
+        call print_usage(); error stop
       end select
       i = i + 1
     end do
@@ -575,7 +575,7 @@ contains
     i = i + 1
     if (i > command_argument_count()) then
       write(*,'(a)') 'Error: missing value for argument'
-      stop
+      error stop
     end if
     call get_command_argument(i, val)
   end subroutine

@@ -4,7 +4,7 @@ module point_illumination_mod
   !--
   use define
   use octree_mod, only: amr_grid, amr_find_leaf
-  use clump_mod,  only: ulos_clump
+  use clump_mod,  only: ulos_clump, assign_start_clump
   implicit none
   public random_point_illumination
   public peeling_direct_point_illumination
@@ -283,6 +283,8 @@ contains
                grid%vfz(pobs%icell,pobs%jcell,pobs%kcell)*pobs%kz
           pobs%xfreq = xfreq_ref * grid%Dfreq_ref/grid%Dfreq(pobs%icell,pobs%jcell,pobs%kcell) - u2
 
+          !-- the ray starts on the boundary: its clump (if any) and rest frame
+          if (par%use_clump_medium) call assign_start_clump(pobs)
           call raytrace_to_edge(pobs,grid,tau)
           wgt = exp(-tau)/(fourpi*r2) * pobs%wgt
        else

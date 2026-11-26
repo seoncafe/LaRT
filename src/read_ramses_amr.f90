@@ -661,7 +661,7 @@ contains
     open(unit, file=resolved, status='old', action='read', iostat=ios)
     if (ios /= 0) then
       write(6,'(a,a)') 'generic_amr_read: cannot open file: ', resolved
-      stop 'generic_amr_read: cannot open file'
+      error stop 'generic_amr_read: cannot open file'
     end if
 
     read(unit, *) n, bl
@@ -707,20 +707,20 @@ contains
 
     status = 0
     call io_open_old(iofh, trim(filename), status)
-    if (status /= 0) stop 'generic_amr_read_fits: cannot open FITS file'
+    if (status /= 0) error stop 'generic_amr_read_fits: cannot open FITS file'
 
     call io_move_to_next_section(iofh, status)
-    if (status /= 0) stop 'generic_amr_read_fits: cannot move to binary table HDU'
+    if (status /= 0) error stop 'generic_amr_read_fits: cannot move to binary table HDU'
 
     call io_get_keyword(iofh, 'NAXIS2', nleaf_i4, status)
-    if (status /= 0) stop 'generic_amr_read_fits: cannot read NAXIS2'
+    if (status /= 0) error stop 'generic_amr_read_fits: cannot read NAXIS2'
 
     boxlen_phys = 0.0_wp
     origin_x    = 0.0_wp
     origin_y    = 0.0_wp
     origin_z    = 0.0_wp
     call io_get_keyword(iofh, 'BOXLEN',  boxlen_phys, status)
-    if (status /= 0) stop 'generic_amr_read_fits: cannot read BOXLEN'
+    if (status /= 0) error stop 'generic_amr_read_fits: cannot read BOXLEN'
 
     status = 0
     call io_get_keyword(iofh, 'ORIGINX', origin_x, status)
@@ -744,7 +744,7 @@ contains
     call io_read_table_column(iofh, 7, vx_cgs,        status)
     call io_read_table_column(iofh, 8, vy_cgs,        status)
     call io_read_table_column(iofh, 9, vz_cgs,        status)
-    if (status /= 0) stop 'generic_amr_read_fits: cannot read table columns'
+    if (status /= 0) error stop 'generic_amr_read_fits: cannot read table columns'
 
     call io_close(iofh, status)
 

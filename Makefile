@@ -11,15 +11,12 @@ ifeq ($(UNAME), Linux)
         FC  = mpif90
     endif
 endif
-ifeq ($(F90), mpif90)
-    FC      = mpif90
+#--- F90 may name the wrapper with its path (F90=/opt/miniconda3/bin/mpif90);
+#--- the flags below are chosen by the wrapper name FCNAME.
+ifneq ($(filter $(notdir $(F90)), mpif90 mpiifx mpiifort),)
+    FC      = $(F90)
 endif
-ifeq ($(F90), mpiifx)
-    FC      = mpiifx
-endif
-ifeq ($(F90), mpiifort)
-    FC      = mpiifort
-endif
+FCNAME = $(notdir $(FC))
 
 #---------------------------
 MAIN		= main
@@ -39,7 +36,7 @@ HDF5		= 1
 # HDF5 installation prefix (set when HDF5=1).  The Fortran interface (hdf5.mod)
 # is readable only by the compiler that built it, so each compiler family has its
 # own build; mpif90 wraps gfortran.  Override with  make HDF5_PREFIX=/path/to/hdf5
-ifeq ($(FC), mpif90)
+ifeq ($(FCNAME), mpif90)
    HDF5_PREFIX ?= /opt/hdf5_gfortran
    # A .mod file is readable only by the gfortran version that wrote it, so mpif90
    # must run the gfortran that built hdf5.mod (recorded in libhdf5.settings), not
@@ -76,7 +73,7 @@ endif
 exec  := $(exec).x
 #exec := $(exec)_$(HOST).x
 
-ifeq ($(FC), $(filter $(FC), mpiifort mpiifx))
+ifeq ($(FCNAME), $(filter $(FCNAME), mpiifort mpiifx))
     #--- intel compilers
     # icc   is discontinued in the oneAPI 2024.0 release.
     # ifort is discontinued in the oneAPI 2025.0 release.
@@ -88,7 +85,7 @@ ifeq ($(FC), $(filter $(FC), mpiifort mpiifx))
     CFLAGS += -O3 -fp-model fast
     FFLAGS += -ipo -O3 -no-prec-div -fp-model fast=2 $(FLAGS) $(EXTRAFLAG)
     #extra = -diag-disable 11003
-else ifeq ($(FC), mpif90)
+else ifeq ($(FCNAME), mpif90)
     #--- GNU compilers
     CC     = mpicc
     CFLAGS = -O3
@@ -115,12 +112,12 @@ else ifeq ($(UNAME), Darwin)
     extra = -Wl,-ld_classic
 endif
 ifeq ($(DEBUG), 1)
-   ifeq ($(FC), $(filter $(FC), mpiifort mpiifx))
+   ifeq ($(FCNAME), $(filter $(FCNAME), mpiifort mpiifx))
       FFLAGS  = -check all,noarg_temp_created -fpe0 -debug all -traceback -g -O0 $(FLAGS)
       #FFLAGS  = -check all,arg_temp_created -fpe0 -debug all -traceback -g -O0 $(FLAGS)
       #FFLAGS  = -check all,noarg_temp_created -fpe0 -debug all -traceback -g -assume ieee_fpe_flags -O0 -xhost $(FLAGS)
    else
-      FFLAGS  = -O0 -fimplicit-none  -Wall -Wextra -fcheck=all -std=f2008  -pedantic -fall-intrinsics -fbacktrace $(FLAGS)
+      FFLAGS  = -O0 -fimplicit-none  -Wall -Wextra -fcheck=all -fall-intrinsics -fbacktrace -ffree-line-length-none -fallow-argument-mismatch $(FLAGS)
    endif
 endif
 
@@ -137,7 +134,7 @@ vpath %.f   $(SRCDIR)
 vpath %.c   $(SRCDIR)
 
 # Compiler-specific flag directing .mod output (and module search) to src/.
-ifeq ($(FC), $(filter $(FC), mpiifort mpiifx))
+ifeq ($(FCNAME), $(filter $(FCNAME), mpiifort mpiifx))
    MODFLAG = -module $(SRCDIR)
 else
    MODFLAG = -J$(SRCDIR) -I$(SRCDIR)
@@ -165,6 +162,7 @@ $(BUILD_CONFIG): FORCE
 
 OBJSB	= $(addprefix $(SRCDIR)/, \
 	define.o \
+	parameter_input_mod.o \
 	utility.o \
 	mathlib.o \
 	healpix.o \

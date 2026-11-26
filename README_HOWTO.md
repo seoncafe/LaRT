@@ -56,6 +56,8 @@ See `params_type` in `define.f90` for the default values of all input parameters
 
 > **Note:** All parameters require the `par%` prefix in the namelist input file.
 
+The input file holds one namelist group, `&parameters`; comments may precede it, and any other text before it or after its closing slash stops the run. A character value longer than its key, or one that fills all characters of its key, stops the run with the key name and both lengths (file-name keys hold 1024 characters, so a path may have up to 1023). Every input or output error ends the run with a nonzero exit status, including an output file that cannot be created; a directory of `out_file` that does not exist stops the run before the transport.
+
 ### Grid Geometry
 
 | Parameter | Default | Description |
@@ -188,7 +190,7 @@ With `launch_sequence = 'sobol'` the Sobol dimensions are: 1-3 frequency (contin
 | `save_Jabs` | `.true.` | Save spectrum absorbed by dust |
 | `save_all` | `.false.` | Save 3D J(nu,x,y,z) and Pa(x,y,z). Equivalent to `geometry_JPa = 3`. |
 | `geometry_JPa` | auto | 1 (spherical 1D), 2 (cylindrical 2D), or 3 (full 3D) |
-| `save_backup` | `.false.` | Save backup copies before `out_merge` |
+| `save_backup` | `.false.` | Save backup copies before `out_merge`, as `<base>_NN` with the first free NN from 01 to 99; the run stops when all are taken |
 | `save_direc0` | `.false.` | Save direct light component |
 | `save_sightline_tau` | `.false.` | Save sightline optical depth map |
 | `save_dust_scattered` | `.false.` | Save dust-scattered component separately |
@@ -293,7 +295,7 @@ They can be used even when a realistic density is given.
 | `emiss_file` | Emissivity file [photons/s/cm^3] |
 | `star_file` | Text file with columns (x, y, z, luminosity); only relative luminosities are used |
 
-Input files can be FITS (`.fits`, `.fits.gz`) or HDF5 (`.h5`, `.hdf5`).
+Input files can be FITS (`.fits`, `.fits.gz`) or HDF5 (`.h5`, `.hdf5`) 3D images, or text (`.txt`, `.dat`) profiles; any other extension stops the run. The cell counts of a FITS or HDF5 density image (divided by `reduce_factor`) set `nx`, `ny`, `nz`, and every 3D image must have the cell counts of the grid.
 The density will be rescaled if `par%taumax`, `par%N_HImax`, etc. are given.
 
 ### Source Geometry
@@ -301,7 +303,9 @@ The density will be rescaled if `par%taumax`, `par%N_HImax`, etc. are given.
 | Parameter | Default | Description |
 |-----------|---------|-------------|
 | `source_geometry` | `'point'` | `'point'`, `'uniform'`, `'uniform_xy'`, `'gaussian'`, `'exponential'`, `'ssh'`/`'sersic'`, `'star_file'`, `'diffuse_emissivity'` |
-| `source_zscale` | 0.0 | z-scale height for Gaussian or exponential source |
+| `source_zscale` | 0.0 | z-scale height for Gaussian or exponential source; must be positive for them. The Gaussian layer is drawn inside the box only. |
+| `source_rscale` | 0.0 | Radial scale length of `'exponential_sphere'`, `'exponential_cylinder'` and `'ssh'` sources; must be positive for them |
+| `source_rmax` | -999 | Radius inside which `'uniform_sphere'`, `'uniform_cylinder'`, `'exponential_sphere'`, `'exponential_cylinder'` and `'ssh'`/`'sersic'` sources are drawn; by default `rmax` of the medium (on AMR grids the sphere of the mesh). Without a positive radius these sources stop the run; `'uniform'` fills the box. |
 | `xs_point`, `ys_point`, `zs_point` | 0.0 | Point source location |
 
 ### Line Profile
@@ -461,6 +465,8 @@ Activated by `par%grid_type = 'amr'` or `par%use_amr_grid = .true.`.
 | T | K | Temperature |
 | vx, vy, vz | km/s | Velocity |
 
+In a text file every leaf is one record of these nine values; blank records and records whose first character after spaces or tabs is `#` or `!` are skipped, and any other record stops the run.
+
 **Optional columns** (detected by name in HDF5/FITS):
 
 | Column | Unit | Description |
@@ -499,6 +505,7 @@ LaRT will warn if the data does not cover the box center.
 ## Clumpy Medium
 
 Activated by `par%use_clump_medium = .true.`.
+The symmetry and periodic options (`xyz_symmetry`, `xy_symmetry`, `xy_periodic`) are not available with the clump medium and stop the run.
 
 ### Basic Parameters
 
@@ -514,7 +521,7 @@ Activated by `par%use_clump_medium = .true.`.
 | `clump_nH` | -1.0 | Hydrogen number density inside clumps |
 | `clump_temperature` | -1.0 | Clump temperature [K] (defaults to `par%temperature`) |
 | `clump_sigma_v` | 0.0 | Gaussian sigma of random bulk velocity [km/s] |
-| `clump_fully_inside` | `.true.` | All clumps fully inside the sphere |
+| `clump_fully_inside` | `.true.` | All clumps fully inside the sphere (and outside a cavity `rmin > 0`); without a cavity a clump may cover the center. With `cone_opening`, a clump covering the apex is rejected, and a clump radius that leaves no room inside the cone stops the run. |
 | `clump_allow_overlap` | `.false.` | Allow overlapping clumps (overlap-aware raytrace) |
 | `save_clump_info` | `.false.` | Write clump positions/velocities to output |
 | `clump_input_file` | `''` | Load clump positions from external file (`.h5`, `.fits.gz`, or `.dat`). Generate with the standalone CLI driver `make make_clumps && ./make_clumps.x --rmax 1.0 --clump_radius 1e-3 --clump_f_cov 5 --clump_tau0 1e3 --line_id ly_alpha -o file.h5` (Fortran, no MPI / no namelist) or the Python equivalent `python python/make_clumps.py ... -o file.h5`. Run `./make_clumps.x --help` for the full flag list. |

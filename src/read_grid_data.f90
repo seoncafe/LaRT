@@ -51,27 +51,28 @@ contains
 
   !--- local variables
   type(io_file_type) :: iofh
-  integer :: status = 0
+  integer :: status
   integer :: n1,n2,n3
   integer :: loc(3),n1cen,n2cen,n3cen
   integer :: i,j,k,i1,i2,j1,j2,k1,k2
   !--- note the following should be always a single precision variable. (not any more, 2020.09.02).
   real(kind=wp), allocatable :: arr(:,:,:)
 
+  status = 0
   call io_open_old(iofh,trim(fname),status)
-  if (status == 0) then
-     ! HDF5: io_open_old auto-positions at the first image-style section.
-     ! FITS: cur HDU is 1 (Primary); the NAXIS keywords live there if the
-     !       data was written as a single image.
-     call io_get_keyword(iofh,'NAXIS1',n1,status)
-     call io_get_keyword(iofh,'NAXIS2',n2,status)
-     call io_get_keyword(iofh,'NAXIS3',n3,status)
-     if (.not. allocated(arr)) allocate(arr(n1,n2,n3))
-     call io_read_image(iofh,arr,status)
-     call io_close(iofh,status)
-  else
-     write(*,*) 'Error in reading the data file :', trim(fname),' status = ',status
-  endif
+  if (status /= 0) error stop 'Cannot open the data file '//trim(fname)
+  ! HDF5: io_open_old auto-positions at the first image-style section.
+  ! FITS: cur HDU is 1 (Primary); the NAXIS keywords live there if the
+  !       data was written as a single image.
+  call read_dimension(iofh,fname,'NAXIS1',n1)
+  call read_dimension(iofh,fname,'NAXIS2',n2)
+  call read_dimension(iofh,fname,'NAXIS3',n3)
+  if (.not. allocated(arr)) allocate(arr(n1,n2,n3))
+  call io_read_image(iofh,arr,status)
+  if (status /= 0) error stop 'Cannot read the image of the data file '//trim(fname)
+  call io_close(iofh,status)
+  if (status /= 0) error stop 'Cannot close the data file '//trim(fname)
+  call check_grid_shape(fname,[n1,n2,n3],shape(array),reduce_factor)
 
   if (present(reduce_factor)) then
      if (reduce_factor > 1) then
@@ -163,24 +164,26 @@ contains
 
   !--- local variables
   type(io_file_type) :: iofh
-  integer :: status = 0
+  integer :: status
   integer :: n1,n2,n3,n4
   integer :: i,j,k,i1,i2,j1,j2,k1,k2
   !--- note the following should be always a single precision variable. (2020.09.02, not any more).
   real(kind=wp), allocatable :: arr(:,:,:,:)
 
+  status = 0
   call io_open_old(iofh,trim(fname),status)
-  if (status == 0) then
-     call io_get_keyword(iofh,'NAXIS1',n1,status)
-     call io_get_keyword(iofh,'NAXIS2',n2,status)
-     call io_get_keyword(iofh,'NAXIS3',n3,status)
-     call io_get_keyword(iofh,'NAXIS4',n4,status)
-     if (.not. allocated(arr)) allocate(arr(n1,n2,n3,n4))
-     call io_read_image(iofh,arr,status)
-  else
-     write(*,*) 'Error in reading the data file :', trim(fname),' status = ',status
-  endif
+  if (status /= 0) error stop 'Cannot open the data file '//trim(fname)
+  call read_dimension(iofh,fname,'NAXIS1',n1)
+  call read_dimension(iofh,fname,'NAXIS2',n2)
+  call read_dimension(iofh,fname,'NAXIS3',n3)
+  call read_dimension(iofh,fname,'NAXIS4',n4)
+  if (.not. allocated(arr)) allocate(arr(n1,n2,n3,n4))
+  call io_read_image(iofh,arr,status)
+  if (status /= 0) error stop 'Cannot read the image of the data file '//trim(fname)
   call io_close(iofh,status)
+  if (status /= 0) error stop 'Cannot close the data file '//trim(fname)
+  if (n1 /= size(array,1)) error stop 'NAXIS1 of the velocity file '//trim(fname)//' is not 3'
+  call check_grid_shape(fname,[n2,n3,n4],shape(array(1,:,:,:)),reduce_factor)
 
   if (present(reduce_factor)) then
      if (reduce_factor > 1) then
@@ -210,55 +213,27 @@ contains
 
   end subroutine read_4D
   !=================================================================
-  ! get 1D dimeisions from density fits/hdf5 file.
-  ! updated to deal with xmax,ymax,zmax (2023.01.20).
-  subroutine get_dimension_1D(fname,nz,zmax,status)
-  implicit none
-  character(len=*), intent(in)    :: fname
-  integer,          intent(out)   :: nz
-  real(kind=wp),    intent(inout) :: zmax
-  integer,          intent(inout) :: status
-
-  !--- local variables
-  type(io_file_type) :: iofh
-  real(kind=wp) :: zmax1
-
-  status = 0
-  call io_open_old(iofh,trim(fname),status)
-  if (status == 0) then
-     call io_get_keyword(iofh,'NAXIS1',nz,status)
-     call io_get_keyword(iofh,'zmax',zmax1,status)
-     if (status == 0) then
-        zmax = zmax1
-     else
-        status = 0
-     endif
-  else
-     write(*,*) 'Error in reading the data file :', trim(fname),' status = ',status
-  endif
-  call io_close(iofh,status)
-  end subroutine get_dimension_1D
-  !=================================================================
   ! get 3D dimeisions from density fits/hdf5 file.
   ! updated to deal with xmax,ymax,zmax (2023.01.20).
-  subroutine get_dimension(fname,nx,ny,nz,xmax,ymax,zmax,status,reduce_factor)
+  subroutine get_dimension(fname,nx,ny,nz,xmax,ymax,zmax,reduce_factor)
   implicit none
   character(len=*),  intent(in)    :: fname
   integer,           intent(out)   :: nx,ny,nz
   real(kind=wp),     intent(inout) :: xmax,ymax,zmax
-  integer,           intent(inout) :: status
   integer, optional, intent(inout) :: reduce_factor
 
   !--- local variables
   type(io_file_type) :: iofh
   real(kind=wp) :: xmax1, ymax1, zmax1
+  integer :: status
 
   status = 0
   call io_open_old(iofh,trim(fname),status)
   if (status == 0) then
-     call io_get_keyword(iofh,'NAXIS1',nx,status)
-     call io_get_keyword(iofh,'NAXIS2',ny,status)
-     call io_get_keyword(iofh,'NAXIS3',nz,status)
+     call read_dimension(iofh,fname,'NAXIS1',nx)
+     call read_dimension(iofh,fname,'NAXIS2',ny)
+     call read_dimension(iofh,fname,'NAXIS3',nz)
+     !--- the half sizes are optional keywords (the input values stay if absent).
      call io_get_keyword(iofh,'xmax',xmax1,status)
      if (status == 0) then
         xmax = xmax1
@@ -290,9 +265,41 @@ contains
         endif
      endif
   else
-     write(*,*) 'Error in reading the data file :', trim(fname),' status = ',status
+     error stop 'Cannot open the density file '//trim(fname)
   endif
   call io_close(iofh,status)
   end subroutine get_dimension
+  !=================================================================
+  subroutine read_dimension(iofh,fname,key,n)
+  !--- One dimension keyword of a data file, checked at once: a failed read
+  !--- or a nonpositive size stops before any allocation.
+  implicit none
+  type(io_file_type), intent(inout) :: iofh
+  character(len=*),   intent(in)    :: fname, key
+  integer,            intent(out)   :: n
+  integer :: status
+  status = 0
+  call io_get_keyword(iofh,key,n,status)
+  if (status /= 0) error stop 'Cannot read '//key//' of the data file '//trim(fname)
+  if (n < 1) error stop key//' of the data file '//trim(fname)//' is not positive'
+  end subroutine read_dimension
+  !=================================================================
+  subroutine check_grid_shape(fname,nfile,ngrid,reduce_factor)
+  !--- The image of a data file, divided by reduce_factor, must have the cell
+  !--- counts of the grid it fills.
+  implicit none
+  character(len=*),  intent(in) :: fname
+  integer,           intent(in) :: nfile(3), ngrid(3)
+  integer, optional, intent(in) :: reduce_factor
+  integer :: nred(3)
+  character(len=160) :: msg
+  nred = nfile
+  if (present(reduce_factor)) then
+     if (reduce_factor > 1) nred = nfile/reduce_factor
+  endif
+  if (all(nred == ngrid)) return
+  write(msg,'(a,3(1x,i0),a,3(1x,i0))') ' has the cells', nred, ' (after reduce_factor); the grid has', ngrid
+  error stop 'The data file '//trim(fname)//trim(msg)
+  end subroutine check_grid_shape
   !=================================================================
 end module read_grid_data

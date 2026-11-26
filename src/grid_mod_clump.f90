@@ -55,11 +55,8 @@ contains
   if (par%ny < 1) par%ny = 11
   if (par%nz < 1) par%nz = 11
 
-  !--- Force standard (no symmetry) geometry so grid%xmin = -par%rmax
-  par%xyz_symmetry = .false.
-  par%xy_symmetry  = .false.
-  par%xy_periodic  = .false.
-  par%z_symmetry   = .false.
+  !--- The clump medium fills the whole sphere: grid%xmin = -par%rmax, open
+  !--- faces (read_input rejects the symmetry and periodic options).
 
   !--- Initialize clumps FIRST: computes cl_Dfreq_ref, cl_voigt_a_ref, cl_rhokap_ref,
   !    determines N_clumps, places clumps via RSA, builds CSR acceleration grid.

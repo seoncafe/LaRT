@@ -198,6 +198,8 @@ contains
        par%ymax = amr_grid%ymax
        par%zmax = amr_grid%zmax
     end select
+    !--- the source radius follows the medium of the mesh (read_input skips it for AMR).
+    call set_source_radius()
 
     !--- Step 3: Set reference Doppler frequency ----------------------
     amr_grid%Dfreq_ref  = vtherm_total(par%temperature) / (line%wavelength0 * um2km)
@@ -239,7 +241,7 @@ contains
           nHI_frac(il) = 1.0_wp
         case ('from_file')
           write(6,'(a)') 'ERROR: ionization_model=from_file but xHI column not found in file.'
-          stop 'ionization_model=from_file requires xHI column'
+          error stop 'ionization_model=from_file requires xHI column'
         case default
           if (par%use_cie_condition) then
             nHI_frac(il) = cie_neutral_fraction_formula(T_cgs(il))
@@ -264,7 +266,7 @@ contains
           end if
         case ('from_file')
           write(6,'(a)') 'ERROR: ion_model=from_file but n_ion column not found.'
-          stop 'ion_model=from_file requires n_ion column'
+          error stop 'ion_model=from_file requires n_ion column'
         case default  ! 'none'
           nH = nH_cgs(il) * nHI_frac(il)
         end select
@@ -286,7 +288,7 @@ contains
           end if
         case ('from_file')
           write(6,'(a)') 'ERROR: dust_model=from_file but ndust column not found in file.'
-          stop 'dust_model=from_file requires ndust column'
+          error stop 'dust_model=from_file requires ndust column'
         case default  ! 'global_dgr'
           if (par%DGR > 0.0_wp) then
             amr_grid%rhokapD(il) = nH_cgs(il) * par%cext_dust * par%DGR * par%distance2cm
@@ -423,6 +425,8 @@ contains
         amr_grid%rhokap(:) = amr_grid%rhokap(:) * opac_norm
         if (par%DGR > 0.0_wp .and. associated(amr_grid%rhokapD)) &
             amr_grid%rhokapD(:) = amr_grid%rhokapD(:) * opac_norm
+      else
+        error stop 'par%taumax: the mesh has no opacity on the pole or in any leaf to normalize'
       end if
     else if (par%N_HImax > 0.0_wp) then
       if (N_HIpole > 0.0_wp) then
@@ -430,6 +434,8 @@ contains
         amr_grid%rhokap(:) = amr_grid%rhokap(:) * opac_norm
         if (par%DGR > 0.0_wp .and. associated(amr_grid%rhokapD)) &
             amr_grid%rhokapD(:) = amr_grid%rhokapD(:) * opac_norm
+      else
+        error stop 'par%N_HImax: the mesh has no opacity on the pole or in any leaf to normalize'
       end if
     else if (par%N_gasmax > 0.0_wp) then
       ! N_gasmax: ion/gas column density from center to +z boundary.
@@ -440,6 +446,8 @@ contains
         amr_grid%rhokap(:) = amr_grid%rhokap(:) * opac_norm
         if (par%DGR > 0.0_wp .and. associated(amr_grid%rhokapD)) &
             amr_grid%rhokapD(:) = amr_grid%rhokapD(:) * opac_norm
+      else
+        error stop 'par%N_gasmax: the mesh has no opacity on the pole or in any leaf to normalize'
       end if
     end if
     end if
@@ -888,7 +896,7 @@ contains
       if (.not. have_emiss) then
         write(6,'(a)') 'ERROR: emissivity_model=from_file but the generic AMR file'
         write(6,'(a)') '       does not contain an emissivity column.'
-        stop 'amr_setup_emissivity: emissivity_model=from_file requires emissivity column'
+        error stop 'amr_setup_emissivity: emissivity_model=from_file requires emissivity column'
       end if
       call create_shared_mem(amr_grid%Pem, [amr_grid%nleaf])
       if (mpar%h_rank == 0) amr_grid%Pem(:) = emiss_arr(:)
@@ -908,7 +916,7 @@ contains
           write(6,'(a)') '       Set par%emissivity_model to caseB/from_file, or set'
           write(6,'(a)') '       par%emiss_file, or include an emissivity column in'
           write(6,'(a)') '       the AMR grid file.'
-          stop 'amr_setup_emissivity: missing emissivity configuration'
+          error stop 'amr_setup_emissivity: missing emissivity configuration'
         end if
       end if
 
@@ -934,12 +942,12 @@ contains
         case default
           write(6,'(a)') 'AMR diffuse emissivity supports: caseB, from_file,'
           write(6,'(a)') 'txt/dat profile, density1, density2, or grid-file column.'
-          stop 'amr_setup_emissivity: unsupported emissivity input for AMR mode'
+          error stop 'amr_setup_emissivity: unsupported emissivity input for AMR mode'
         end select
       end if
     case default
       write(6,'(a,a)') 'ERROR: unknown par%emissivity_model = ', trim(par%emissivity_model)
-      stop 'amr_setup_emissivity: unsupported emissivity_model'
+      error stop 'amr_setup_emissivity: unsupported emissivity_model'
     end select
 
     call MPI_BARRIER(mpar%hostcomm, ierr)
@@ -958,7 +966,7 @@ contains
           call random_alias_setup(amr_grid%Pem, amr_grid%alias)
         else
           write(6,'(a)') 'ERROR: total emissivity is zero across all AMR leaf cells.'
-          stop 'amr_setup_emissivity: emissivity sum is zero (sampling_method=0)'
+          error stop 'amr_setup_emissivity: emissivity sum is zero (sampling_method=0)'
         end if
       end if
     case (1)
@@ -997,7 +1005,7 @@ contains
           call random_alias_setup(amr_grid%Pem, amr_grid%alias)
         else
           write(6,'(a)') 'ERROR: total emissivity is zero across all AMR leaf cells.'
-          stop 'amr_setup_emissivity: emissivity sum is zero (sampling_method=1)'
+          error stop 'amr_setup_emissivity: emissivity sum is zero (sampling_method=1)'
         end if
       end if
     case default

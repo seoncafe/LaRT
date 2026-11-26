@@ -121,7 +121,7 @@ contains
   real(kind=wp) :: Zpart, Ecm, gns
   real(kind=wp), allocatable :: Ev(:), Jv(:), Eng(:)
   integer :: il, i, nlev
-  character(len=256) :: fname
+  character(len=:), allocatable :: fname
 
   h2_on = .false.
   if (trim(par%h2_model) == 'none') return
@@ -247,7 +247,7 @@ contains
   inquire(file=fname, exist=exists)
   if (.not. exists) then
      write(*,'(2a)') 'ERROR (h2_mod): cannot find ', trim(fname)
-     stop
+     error stop
   end if
 
   !--- first pass: count data rows
@@ -300,7 +300,7 @@ contains
   end do
   if (Ecm < 0.0_wp) then
      write(*,'(a,i0,a,i0,a)') 'ERROR (h2_mod): X-level (v=',v,', J=',J,') not found in energy_X.dat'
-     stop
+     error stop
   end if
   end function level_energy_X
 

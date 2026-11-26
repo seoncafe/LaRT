@@ -914,7 +914,10 @@ contains
   real(kind=wp)  :: cos_cone_opening, r_trial2, cos_theta_cone, cos_theta_min
   integer        :: ig, jg, kg, ig2, jg2, kg2, icell_rsa, jnb
   integer        :: ierr
-  integer(int64) :: icl, n_attempts
+  integer(int64) :: icl, n_attempts, stall
+  !--- candidates rejected in a row (invalid geometry or overlap) before the
+  !--- placement is declared jammed
+  integer(int64), parameter :: MAX_STALL = 5000000_int64
   logical        :: overlap
   integer, allocatable :: head(:), nxt(:)
 
@@ -932,7 +935,10 @@ contains
   !    the radial shell [r_min_clump, sphere_R], i.e. both
   !    r_center + R_clump <= sphere_R   (no protrusion past the outer edge)
   !    r_center - R_clump >= r_min_clump (no protrusion into the inner cavity).
-  !    This requires r_min_clump + 2*cl_radius_max <= sphere_R; abort otherwise.
+  !    The inner condition applies only to a cavity (r_min_clump > 0): without
+  !    one a clump may cover the center. A cavity needs
+  !    r_min_clump + 2*cl_radius_max < sphere_R (a shell of positive width);
+  !    abort otherwise.
   if (par%clump_fully_inside) then
      if (cl_radius_max >= sphere_R) then
         if (mpar%p_rank == 0) write(*,'(a)') &
@@ -940,9 +946,9 @@ contains
            'cannot fit any clump entirely inside the medium.'
         call MPI_ABORT(MPI_COMM_WORLD, 1, ierr)
      end if
-     if (r_min_clump + 2.0_wp*cl_radius_max > sphere_R) then
+     if (r_min_clump > 0.0_wp .and. r_min_clump + 2.0_wp*cl_radius_max >= sphere_R) then
         if (mpar%p_rank == 0) write(*,'(a,3es12.4)') &
-           'ERROR: par%clump_fully_inside=.true. but rmin + 2*cl_radius_max > rmax; '// &
+           'ERROR: par%clump_fully_inside=.true. but rmin + 2*cl_radius_max >= rmax; '// &
            'no clump fits inside the shell. rmin, cl_radius_max, rmax = ', &
            r_min_clump, cl_radius_max, sphere_R
         call MPI_ABORT(MPI_COMM_WORLD, 1, ierr)
@@ -973,9 +979,29 @@ contains
   else
      cos_cone_opening = -1.0_wp   ! accept everything (full sphere)
   end if
+  !--- A clump of constant radius fully inside the cone needs a center whose
+  !    distance from the cone wall exceeds its radius; the largest distance,
+  !    on the axis at the outer limit, is (sphere_R - r_cl) sin(opening).
+  if (par%clump_fully_inside .and. cos_cone_opening > 0.0_wp .and. .not. profiles_active) then
+     if ((sphere_R - base_radius_in)*sin(par%cone_opening*deg2rad) <= base_radius_in) then
+        if (mpar%p_rank == 0) write(*,'(a,3es12.4)') &
+           'ERROR: clump radius leaves no space inside the cone; r_cl, rmax, cone_opening [deg] = ', &
+           base_radius_in, sphere_R, par%cone_opening
+        call MPI_ABORT(MPI_COMM_WORLD, 1, ierr)
+     end if
+  end if
 
+  stall = 0_int64
   do while (icl < N_clumps)
      n_attempts = n_attempts + 1_int64
+     stall      = stall + 1_int64
+     if (stall > MAX_STALL) then
+        if (mpar%p_rank == 0) write(*,'(a,i0,a)') &
+           'ERROR: RSA jamming -- failed to place clump ', icl+1_int64, &
+           ' after 5e6 attempts.  Lower clump_f_vol/clump_f_cov or clump_radius '// &
+           '(RSA is reliable only for volume filling factor < ~0.35).'
+        call MPI_ABORT(MPI_COMM_WORLD, 1, ierr)
+     end if
 
      if (profiles_active) then
         !--- inverse-CDF radial draw + isotropic angles. The CDF is built so
@@ -1001,7 +1027,9 @@ contains
         !    or outside the cone boundary.
         if (par%clump_fully_inside) then
            if (r_trial + rcl_trial > sphere_R)  cycle
-           if (r_trial - rcl_trial < r_min_clump) cycle
+           if (r_min_clump > 0.0_wp .and. r_trial - rcl_trial < r_min_clump) cycle
+           !--- a clump that covers the apex protrudes outside the cone
+           if (cos_cone_opening > 0.0_wp .and. r_trial <= rcl_trial) cycle
            !--- Cone fully-inside: reject if the clump protrudes outside
            !    the cone. The angular radius of the clump seen from the
            !    origin is delta = asin(rcl/r). The minimum |cos(theta)|
@@ -1019,7 +1047,8 @@ contains
         !    fits inside the medium.
         if (par%clump_fully_inside) then
            r_max_center = sphere_R    - base_radius_in
-           r_min_center = r_min_clump + base_radius_in
+           r_min_center = 0.0_wp
+           if (r_min_clump > 0.0_wp) r_min_center = r_min_clump + base_radius_in
         else
            r_max_center = sphere_R
            r_min_center = r_min_clump
@@ -1027,33 +1056,31 @@ contains
         r_max_center2 = r_max_center * r_max_center
         r_min_center2 = r_min_center * r_min_center
         if (cos_cone_opening > 0.0_wp) then
-           !--- Direct sampling inside the bicone
-           do
-              r_trial   = (r_min_center**3 + (r_max_center**3 - r_min_center**3) * rand_number())**(1.0_wp/3.0_wp)
-              cos_theta = cos_cone_opening + (1.0_wp - cos_cone_opening) * rand_number()
-              if (rand_number() < 0.5_wp) cos_theta = -cos_theta
-              sin_theta = sqrt(max(0.0_wp, 1.0_wp - cos_theta*cos_theta))
-              !--- fully-inside cone check
-              if (par%clump_fully_inside .and. r_trial > base_radius_in) then
-                 cos_theta_min = abs(cos_theta) * sqrt(1.0_wp - (base_radius_in/r_trial)**2) &
-                               - sin_theta * (base_radius_in / r_trial)
-                 if (cos_theta_min < cos_cone_opening) cycle
-              end if
-              exit
-           end do
+           !--- Direct sampling inside the bicone; a rejected candidate is
+           !--- an attempt of the placement loop (bounded by MAX_STALL)
+           r_trial   = (r_min_center**3 + (r_max_center**3 - r_min_center**3) * rand_number())**(1.0_wp/3.0_wp)
+           cos_theta = cos_cone_opening + (1.0_wp - cos_cone_opening) * rand_number()
+           if (rand_number() < 0.5_wp) cos_theta = -cos_theta
+           sin_theta = sqrt(max(0.0_wp, 1.0_wp - cos_theta*cos_theta))
+           !--- fully-inside cone check
+           !--- a clump that covers the apex protrudes outside the cone
+           if (par%clump_fully_inside .and. r_trial <= base_radius_in) cycle
+           if (par%clump_fully_inside) then
+              cos_theta_min = abs(cos_theta) * sqrt(1.0_wp - (base_radius_in/r_trial)**2) &
+                            - sin_theta * (base_radius_in / r_trial)
+              if (cos_theta_min < cos_cone_opening) cycle
+           end if
            phi_az    = twopi * rand_number()
            xc = r_trial * sin_theta * cos(phi_az)
            yc = r_trial * sin_theta * sin(phi_az)
            zc = r_trial * cos_theta
         else
-           !--- Standard box-rejection for full sphere
-           do
-              xc = (2.0_wp * rand_number() - 1.0_wp) * r_max_center
-              yc = (2.0_wp * rand_number() - 1.0_wp) * r_max_center
-              zc = (2.0_wp * rand_number() - 1.0_wp) * r_max_center
-              d2 = xc*xc + yc*yc + zc*zc
-              if (d2 <= r_max_center2 .and. d2 >= r_min_center2) exit
-           end do
+           !--- Standard box-rejection for full sphere (each draw is an attempt)
+           xc = (2.0_wp * rand_number() - 1.0_wp) * r_max_center
+           yc = (2.0_wp * rand_number() - 1.0_wp) * r_max_center
+           zc = (2.0_wp * rand_number() - 1.0_wp) * r_max_center
+           d2 = xc*xc + yc*yc + zc*zc
+           if (d2 > r_max_center2 .or. d2 < r_min_center2) cycle
         end if
      end if
 
@@ -1090,7 +1117,8 @@ contains
      if (overlap .and. .not. par%clump_allow_overlap) cycle
 
      !--- accept
-     icl = icl + 1_int64
+     icl   = icl + 1_int64
+     stall = 0_int64
      cl_x(icl) = real(xc, dp);  cl_y(icl) = real(yc, dp);  cl_z(icl) = real(zc, dp)
 
      if (profiles_active) then
@@ -1592,6 +1620,26 @@ contains
   !===========================================================================
 
   !===========================================================================
+  subroutine assign_start_clump(photon)
+  !--- The clump that holds the start point of a ray built away from the
+  !--- photon's own position (direct peel of an external source), and, without
+  !--- overlap, the frequency in its rest frame (lab frame in vacuum), the
+  !--- convention of photon%xfreq in the clump transport. With overlap the
+  !--- frequency stays in the lab frame and the ray routines find the clumps.
+  use define
+  implicit none
+  type(photon_type), intent(inout) :: photon
+  integer(int64) :: active(1)
+  integer        :: n_active
+  if (has_overlap) return
+  photon%icell_clump = 0
+  call active_set_at_point(photon%x, photon%y, photon%z, active, n_active)
+  if (n_active > 0) then
+     photon%icell_clump = int(active(1))
+     photon%xfreq       = photon%xfreq - ulos_clump(active(1), photon%kx, photon%ky, photon%kz)
+  end if
+  end subroutine assign_start_clump
+  !===========================================================================
   subroutine active_set_at_point(xp, yp, zp, active, n_active)
   !---------------------------------------------------------------------------
   ! Return all clump indices containing point (xp,yp,zp).
@@ -1868,10 +1916,7 @@ contains
   end if
 
   call io_open_new(iofh, trim(fname), status)
-  if (status /= 0) then
-     write(*,*) 'WARNING: write_clumps_info: cannot open ', trim(fname)
-     return
-  end if
+  if (status /= 0) error stop 'Cannot create output file '//trim(fname)
 
   !--- BinTable HDU: X, Y, Z, VX, VY, VZ + (conditionally) R_CLUMP, RHOKAP, TEMP
   !
@@ -1956,6 +2001,7 @@ contains
   call io_put_keyword(iofh, 'DIST_CM',   par%distance2cm,   'Distance Unit (cm)',                status)
 
   call io_close(iofh, status)
+  if (status /= 0) error stop 'Cannot write output file '//trim(fname)
 
   if (mpar%p_rank == 0) write(*,'(2a)') ' Clumps saved to ', trim(fname)
   end subroutine write_clumps_info
