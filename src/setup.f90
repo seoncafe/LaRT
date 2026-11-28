@@ -72,6 +72,10 @@ contains
   !--- options are rejected before any of them is reset below.
   if (par%use_clump_medium .and. (par%xyz_symmetry .or. par%xy_symmetry .or. par%xy_periodic)) &
      error stop 'xyz_symmetry, xy_symmetry and xy_periodic are not available with the clump medium'
+  !--- The stellar illumination model is defined for a Cartesian or AMR medium
+  !--- around the planet; it is not available with the clump medium.
+  if (par%use_clump_medium .and. trim(par%source_geometry) == 'stellar_illumination') &
+     error stop 'source_geometry = ''stellar_illumination'' is not available with the clump medium'
 
   !--- deprecation: amr_type='ramses' is no longer supported in LaRT.x.
   !    Users must first convert RAMSES data to generic format via
@@ -958,7 +962,13 @@ contains
      !--- Peel-off and observer (same as Cartesian; the peeling_*_outside routines
      !    detect clump mode via par%use_clump_medium .and. photon%icell_clump > 0
      !    and use cl_v* / cl_vtherm instead of grid%vfx = 0 for the frame conversion.)
-     peeling_direct             => peeling_direct_outside
+     !    The direct light of a point illumination is peeled from the source point
+     !    through the clumps (stellar_illumination stops with the clump medium).
+     if (trim(par%source_geometry) == 'point_illumination') then
+        peeling_direct          => peeling_direct_point_illumination
+     else
+        peeling_direct          => peeling_direct_outside
+     endif
      peeling_dust_nostokes      => peeling_dust_nostokes_outside
      peeling_dust_stokes        => peeling_dust_stokes_outside
      peeling_resonance_nostokes => peeling_resonance_nostokes_outside

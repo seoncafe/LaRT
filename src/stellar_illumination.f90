@@ -7,7 +7,6 @@ module stellar_illumination_mod
   !--
   use define
   use octree_mod, only: amr_grid, amr_find_leaf
-  use clump_mod,  only: ulos_clump, assign_start_clump
   implicit none
   public random_stellar_illumination
   public random_stellar_illumination_amr
@@ -965,6 +964,12 @@ contains
   real(kind=wp) :: kx0,ky0,kz0,kr0,xx,yy,zz,kx,ky,kz
   real(kind=wp) :: xfreq_ref, u1, u2
   real(kind=wp) :: distance_star_to_obs2
+  !--- Direct starlight: a star of luminosity 1 gives the flux 1/(4 pi d^2) at the
+  !--- distance d between the star and the observer (inverse-square law), so that
+  !--- 4 pi d^2 * sum(I_ij dOmega_ij dlambda) = 1 for the Direct0 image (LaRT stellar
+  !--- illumination memo, 2021-09-14, Sects. 4.2 and 5). The scattered images are in
+  !--- units of the luminosity incident on the exosphere and are converted with the
+  !--- header keyword FLUXFAC.
   integer :: ix,iy,ixf
   integer :: i
 
@@ -972,19 +977,11 @@ contains
   !-- But, note that the input frequency is expressed in the local cell of the exoplanet.
   !-- Thus, transform the frequency back to the lab frame.
   pobs      = photon
-  if (par%use_clump_medium .and. photon%icell_clump > 0) then
-     !-- Clump medium: photon%xfreq is in the owner clump's rest frame
-     !   (generate_photon subtracted ulos_clump along photon%k at birth);
-     !   add it back to recover the lab-frame frequency.  No Doppler width
-     !   scaling (grid%Dfreq == Dfreq_ref in clump mode), matching peelingoff_rect.
-     u1        = ulos_clump(int(photon%icell_clump, int64), photon%kx, photon%ky, photon%kz)
-     xfreq_ref = photon%xfreq + u1
-  else
-     u1        = grid%vfx(photon%icell,photon%jcell,photon%kcell)*photon%kx + &
-                 grid%vfy(photon%icell,photon%jcell,photon%kcell)*photon%ky + &
-                 grid%vfz(photon%icell,photon%jcell,photon%kcell)*photon%kz
-     xfreq_ref = (photon%xfreq + u1) * (grid%Dfreq(photon%icell,photon%jcell,photon%kcell) / grid%Dfreq_ref)
-  endif
+  !-- stellar_illumination is not available with the clump medium (setup stops).
+  u1        = grid%vfx(photon%icell,photon%jcell,photon%kcell)*photon%kx + &
+              grid%vfy(photon%icell,photon%jcell,photon%kcell)*photon%ky + &
+              grid%vfz(photon%icell,photon%jcell,photon%kcell)*photon%kz
+  xfreq_ref = (photon%xfreq + u1) * (grid%Dfreq(photon%icell,photon%jcell,photon%kcell) / grid%Dfreq_ref)
 
   !-- reset photon%wgt.
   pobs%wgt = 1.0_wp
@@ -1086,7 +1083,7 @@ contains
           if (par%save_peeloff_2D) then
              !wgt = 1.0_wp/(fourpi*r2) * pobs%wgt
              !wgt = 1.0_wp/(fourpi*distance_star_to_obs2) * pobs%wgt
-             wgt = 1.0_wp/distance_star_to_obs2 * pobs%wgt
+             wgt = 1.0_wp/(fourpi*distance_star_to_obs2) * pobs%wgt
              !$OMP ATOMIC UPDATE
              observer(i)%direc0_2D(ix,iy) = observer(i)%direc0_2D(ix,iy) + wgt
           endif
@@ -1095,7 +1092,7 @@ contains
           if (par%save_peeloff_3D .and. ixf >= 1 .and. ixf <= grid%nxfreq) then
              !wgt = 1.0_wp/(fourpi*r2) * pobs%wgt
              !wgt = 1.0_wp/(fourpi*distance_star_to_obs2) * pobs%wgt
-             wgt = 1.0_wp/distance_star_to_obs2 * pobs%wgt
+             wgt = 1.0_wp/(fourpi*distance_star_to_obs2) * pobs%wgt
              !$OMP ATOMIC UPDATE
              observer(i)%direc0(ixf,ix,iy) = observer(i)%direc0(ixf,ix,iy) + wgt
           endif
@@ -1130,16 +1127,14 @@ contains
                grid%vfz(pobs%icell,pobs%jcell,pobs%kcell)*pobs%kz
           pobs%xfreq = xfreq_ref * grid%Dfreq_ref/grid%Dfreq(pobs%icell,pobs%jcell,pobs%kcell) - u2
 
-          !-- the ray starts on the boundary: its clump (if any) and rest frame
-          if (par%use_clump_medium) call assign_start_clump(pobs)
           call raytrace_to_edge(pobs,grid,tau)
           !wgt = exp(-tau)/(fourpi*r2) * pobs%wgt
           !wgt = exp(-tau)/(fourpi*distance_star_to_obs2) * pobs%wgt
-          wgt = exp(-tau)/distance_star_to_obs2 * pobs%wgt
+          wgt = exp(-tau)/(fourpi*distance_star_to_obs2) * pobs%wgt
        else
           !wgt = 1.0_wp/(fourpi*r2) * pobs%wgt
           !wgt = 1.0_wp/(fourpi*distance_star_to_obs2) * pobs%wgt
-          wgt = 1.0_wp/distance_star_to_obs2 * pobs%wgt
+          wgt = 1.0_wp/(fourpi*distance_star_to_obs2) * pobs%wgt
        endif
 
        !-- 2D image
@@ -1180,6 +1175,12 @@ contains
   real(kind=wp) :: kx0,ky0,kz0,kr0,xx,yy,zz,kx,ky,kz
   real(kind=wp) :: xfreq_ref, u1, u2
   real(kind=wp) :: distance_star_to_obs2
+  !--- Direct starlight: a star of luminosity 1 gives the flux 1/(4 pi d^2) at the
+  !--- distance d between the star and the observer (inverse-square law), so that
+  !--- 4 pi d^2 * sum(I_ij dOmega_ij dlambda) = 1 for the Direct0 image (LaRT stellar
+  !--- illumination memo, 2021-09-14, Sects. 4.2 and 5). The scattered images are in
+  !--- units of the luminosity incident on the exosphere and are converted with the
+  !--- header keyword FLUXFAC.
   integer :: ix,iy,ixf
   integer :: i, jj
 
@@ -1187,19 +1188,11 @@ contains
   !-- But, note that the input frequency is expressed in the local cell of the exoplanet.
   !-- Thus, transform the frequency back to the lab frame.
   pobs      = photon
-  if (par%use_clump_medium .and. photon%icell_clump > 0) then
-     !-- Clump medium: photon%xfreq is in the owner clump's rest frame
-     !   (generate_photon subtracted ulos_clump along photon%k at birth);
-     !   add it back to recover the lab-frame frequency.  No Doppler width
-     !   scaling (grid%Dfreq == Dfreq_ref in clump mode), matching peelingoff_rect.
-     u1        = ulos_clump(int(photon%icell_clump, int64), photon%kx, photon%ky, photon%kz)
-     xfreq_ref = photon%xfreq + u1
-  else
-     u1        = grid%vfx(photon%icell,photon%jcell,photon%kcell)*photon%kx + &
-                 grid%vfy(photon%icell,photon%jcell,photon%kcell)*photon%ky + &
-                 grid%vfz(photon%icell,photon%jcell,photon%kcell)*photon%kz
-     xfreq_ref = (photon%xfreq + u1) * (grid%Dfreq(photon%icell,photon%jcell,photon%kcell) / grid%Dfreq_ref)
-  endif
+  !-- stellar_illumination is not available with the clump medium (setup stops).
+  u1        = grid%vfx(photon%icell,photon%jcell,photon%kcell)*photon%kx + &
+              grid%vfy(photon%icell,photon%jcell,photon%kcell)*photon%ky + &
+              grid%vfz(photon%icell,photon%jcell,photon%kcell)*photon%kz
+  xfreq_ref = (photon%xfreq + u1) * (grid%Dfreq(photon%icell,photon%jcell,photon%kcell) / grid%Dfreq_ref)
 
   !-- reset photon%wgt.
   pobs%wgt = 1.0_wp
@@ -1285,7 +1278,7 @@ contains
           if (par%save_peeloff_2D) then
              !wgt = 1.0_wp/(fourpi*r2) * pobs%wgt
              !wgt = 1.0_wp/(fourpi*distance_star_to_obs2) * pobs%wgt
-             wgt = 1.0_wp/distance_star_to_obs2 * pobs%wgt
+             wgt = 1.0_wp/(fourpi*distance_star_to_obs2) * pobs%wgt
              !$OMP ATOMIC UPDATE
              observer(i)%direc0_2D(ix,iy) = observer(i)%direc0_2D(ix,iy) + wgt
           endif
@@ -1294,7 +1287,7 @@ contains
           if (par%save_peeloff_3D .and. ixf >= 1 .and. ixf <= grid%nxfreq) then
              !wgt = 1.0_wp/(fourpi*r2) * pobs%wgt
              !wgt = 1.0_wp/(fourpi*distance_star_to_obs2) * pobs%wgt
-             wgt = 1.0_wp/distance_star_to_obs2 * pobs%wgt
+             wgt = 1.0_wp/(fourpi*distance_star_to_obs2) * pobs%wgt
              !$OMP ATOMIC UPDATE
              observer(i)%direc0(ixf,ix,iy) = observer(i)%direc0(ixf,ix,iy) + wgt
           endif
@@ -1363,16 +1356,14 @@ contains
                grid%vfz(pobs%icell,pobs%jcell,pobs%kcell)*pobs%kz
           pobs%xfreq = xfreq_ref * grid%Dfreq_ref/grid%Dfreq(pobs%icell,pobs%jcell,pobs%kcell) - u2
 
-          !-- the ray starts on the boundary: its clump (if any) and rest frame
-          if (par%use_clump_medium) call assign_start_clump(pobs)
           call raytrace_to_edge(pobs,grid,tau)
           !wgt = exp(-tau)/(fourpi*r2) * pobs%wgt
           !wgt = exp(-tau)/(fourpi*distance_star_to_obs2) * pobs%wgt
-          wgt = exp(-tau)/distance_star_to_obs2 * pobs%wgt
+          wgt = exp(-tau)/(fourpi*distance_star_to_obs2) * pobs%wgt
        else
           !wgt = 1.0_wp/(fourpi*r2) * pobs%wgt
           !wgt = 1.0_wp/(fourpi*distance_star_to_obs2) * pobs%wgt
-          wgt = 1.0_wp/distance_star_to_obs2 * pobs%wgt
+          wgt = 1.0_wp/(fourpi*distance_star_to_obs2) * pobs%wgt
        endif
 
        !-- 2D image
@@ -1655,6 +1646,12 @@ contains
   real(kind=wp) :: kx0,ky0,kz0,kr0,xx,yy,zz,kx,ky,kz
   real(kind=wp) :: xfreq_ref, u1, u2
   real(kind=wp) :: distance_star_to_obs2
+  !--- Direct starlight: a star of luminosity 1 gives the flux 1/(4 pi d^2) at the
+  !--- distance d between the star and the observer (inverse-square law), so that
+  !--- 4 pi d^2 * sum(I_ij dOmega_ij dlambda) = 1 for the Direct0 image (LaRT stellar
+  !--- illumination memo, 2021-09-14, Sects. 4.2 and 5). The scattered images are in
+  !--- units of the luminosity incident on the exosphere and are converted with the
+  !--- header keyword FLUXFAC.
   integer :: ix,iy,ixf
   integer :: i, il, il_e
 
@@ -1728,12 +1725,12 @@ contains
 
        if (par%save_direc0) then
           if (par%save_peeloff_2D) then
-             wgt = 1.0_wp/distance_star_to_obs2 * pobs%wgt
+             wgt = 1.0_wp/(fourpi*distance_star_to_obs2) * pobs%wgt
              !$OMP ATOMIC UPDATE
              observer(i)%direc0_2D(ix,iy) = observer(i)%direc0_2D(ix,iy) + wgt
           endif
           if (par%save_peeloff_3D .and. ixf >= 1 .and. ixf <= amr_grid%nxfreq) then
-             wgt = 1.0_wp/distance_star_to_obs2 * pobs%wgt
+             wgt = 1.0_wp/(fourpi*distance_star_to_obs2) * pobs%wgt
              !$OMP ATOMIC UPDATE
              observer(i)%direc0(ixf,ix,iy) = observer(i)%direc0(ixf,ix,iy) + wgt
           endif
@@ -1750,7 +1747,7 @@ contains
           pobs%z         = zz + pobs%kz * dist
           il_e           = amr_find_leaf(pobs%x, pobs%y, pobs%z)
           if (il_e <= 0) then
-             wgt = 1.0_wp/distance_star_to_obs2 * pobs%wgt
+             wgt = 1.0_wp/(fourpi*distance_star_to_obs2) * pobs%wgt
           else
              pobs%icell_amr = il_e
              pobs%icell = 1; pobs%jcell = 1; pobs%kcell = 1
@@ -1758,10 +1755,10 @@ contains
              pobs%xfreq = xfreq_ref * amr_grid%Dfreq_ref/amr_grid%Dfreq(il_e) - u2
 
              call raytrace_to_edge_amr(pobs, grid, tau)
-             wgt = exp(-tau)/distance_star_to_obs2 * pobs%wgt
+             wgt = exp(-tau)/(fourpi*distance_star_to_obs2) * pobs%wgt
           endif
        else
-          wgt = 1.0_wp/distance_star_to_obs2 * pobs%wgt
+          wgt = 1.0_wp/(fourpi*distance_star_to_obs2) * pobs%wgt
        endif
 
        if (par%save_peeloff_2D) then
@@ -1803,6 +1800,12 @@ contains
   real(kind=wp) :: kx0,ky0,kz0,kr0,xx,yy,zz,kx,ky,kz
   real(kind=wp) :: xfreq_ref, u1, u2
   real(kind=wp) :: distance_star_to_obs2
+  !--- Direct starlight: a star of luminosity 1 gives the flux 1/(4 pi d^2) at the
+  !--- distance d between the star and the observer (inverse-square law), so that
+  !--- 4 pi d^2 * sum(I_ij dOmega_ij dlambda) = 1 for the Direct0 image (LaRT stellar
+  !--- illumination memo, 2021-09-14, Sects. 4.2 and 5). The scattered images are in
+  !--- units of the luminosity incident on the exosphere and are converted with the
+  !--- header keyword FLUXFAC.
   integer :: ix,iy,ixf
   integer :: i, jj, il, il_e
 
@@ -1876,12 +1879,12 @@ contains
 
        if (par%save_direc0) then
           if (par%save_peeloff_2D) then
-             wgt = 1.0_wp/distance_star_to_obs2 * pobs%wgt
+             wgt = 1.0_wp/(fourpi*distance_star_to_obs2) * pobs%wgt
              !$OMP ATOMIC UPDATE
              observer(i)%direc0_2D(ix,iy) = observer(i)%direc0_2D(ix,iy) + wgt
           endif
           if (par%save_peeloff_3D .and. ixf >= 1 .and. ixf <= amr_grid%nxfreq) then
-             wgt = 1.0_wp/distance_star_to_obs2 * pobs%wgt
+             wgt = 1.0_wp/(fourpi*distance_star_to_obs2) * pobs%wgt
              !$OMP ATOMIC UPDATE
              observer(i)%direc0(ixf,ix,iy) = observer(i)%direc0(ixf,ix,iy) + wgt
           endif
@@ -1926,7 +1929,7 @@ contains
           pobs%z = zz + pobs%kz * dist
           il_e = amr_find_leaf(pobs%x, pobs%y, pobs%z)
           if (il_e <= 0) then
-             wgt = 1.0_wp/distance_star_to_obs2 * pobs%wgt
+             wgt = 1.0_wp/(fourpi*distance_star_to_obs2) * pobs%wgt
           else
              pobs%icell_amr = il_e
              pobs%icell = 1; pobs%jcell = 1; pobs%kcell = 1
@@ -1934,10 +1937,10 @@ contains
              pobs%xfreq = xfreq_ref * amr_grid%Dfreq_ref/amr_grid%Dfreq(il_e) - u2
 
              call raytrace_to_edge_amr(pobs, grid, tau)
-             wgt = exp(-tau)/distance_star_to_obs2 * pobs%wgt
+             wgt = exp(-tau)/(fourpi*distance_star_to_obs2) * pobs%wgt
           endif
        else
-          wgt = 1.0_wp/distance_star_to_obs2 * pobs%wgt
+          wgt = 1.0_wp/(fourpi*distance_star_to_obs2) * pobs%wgt
        endif
 
        if (par%save_peeloff_2D) then
