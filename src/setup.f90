@@ -241,7 +241,11 @@ contains
   if (mpar%p_rank == 0 .and. par%use_master_slave) &
      write(6,'(a,i0)') 'master-slave: photons sent to a worker at a time = ', par%num_send_at_once
 
-  if (par%nx == 1 .or. par%ny == 1 .or. par%nz == 1) par%xyz_symmetry = .false.
+  !--- a Cartesian grid with a single cell along an axis has no octant to fold.  An AMR
+  !--- grid does not use par%nx, ny, nz: its box is that of the AMR file.
+  if (.not. par%use_amr_grid) then
+     if (par%nx == 1 .or. par%ny == 1 .or. par%nz == 1) par%xyz_symmetry = .false.
+  endif
 
   !--- Check if the observer is located inside the medium or not (2023.01.16).
   if (par%nside > 0) then

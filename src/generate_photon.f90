@@ -359,11 +359,12 @@ contains
      photon%wgt = 1.0_wp
   endif
 
-  if (.not. par%use_amr_grid .and. par%xyz_symmetry) then
+  !--- a point of the whole medium goes to the octant or quarter that the grid holds
+  if (par%xyz_symmetry .or. par%xy_symmetry) then
      if (photon%x < grid%xmin) photon%x = -photon%x
      if (photon%y < grid%ymin) photon%y = -photon%y
-     if (photon%z < grid%zmin) photon%z = -photon%z
   endif
+  if (par%xyz_symmetry .and. photon%z < grid%zmin) photon%z = -photon%z
 
   !--- isotropic emission
   cost = 2.0_wp*launch_uniform(QMC_D_MU)-1.0_wp
@@ -762,7 +763,7 @@ contains
      photon%z = grid%zmin
   endif
 
-  if (.not. par%use_amr_grid .and. par%xyz_symmetry) then
+  if (par%xyz_symmetry) then
      if (photon%x < grid%xmin) photon%x = -photon%x
      if (photon%y < grid%ymin) photon%y = -photon%y
      if (photon%z < grid%zmin) photon%z = -photon%z

@@ -50,7 +50,7 @@ contains
   use line_mod, only: twophoton_dAdy
   !--- amr_grid is used unconditionally for the ly_beta (line_type = 8) AMR
   !--- band-2/Pconv sections (and under CALC* for the Jx/Pa AMR sections).
-  use octree_mod, only: amr_grid
+  use octree_mod, only: amr_grid, leaves_in_file_order, leaf_of_row
   implicit none
   character(len=*), intent(in)    :: filename
   type(grid_type),  intent(inout) :: grid
@@ -59,6 +59,7 @@ contains
   integer            :: status
   character(len=:), allocatable :: filename1, filename2
   logical            :: file_exist, merge_ok
+  integer            :: row, il
   integer            :: colnum
   real(real64)       :: nph1, nph2, nph_tot
   real(real64)       :: exetime1, exetime
@@ -153,7 +154,7 @@ contains
         call io_read_table_column(iofh0,colnum,arr_1D,status)
         grid%Jabs = (arr_1D * nph1 + grid%Jabs * nph2)/nph_tot
      endif
-     if (trim(par%geometry) == 'plane_atmosphere' .or. trim(par%geometry) == 'spherical_atmosphere') then
+     if (associated(grid%Jabs2)) then
         call io_get_column_number(iofh0,'Jabs2',colnum,status)
         call io_read_table_column(iofh0,colnum,arr_1D,status)
         grid%Jabs2 = (arr_1D * nph1 + grid%Jabs2 * nph2)/nph_tot
@@ -203,10 +204,13 @@ contains
      endif
      if (par%use_amr_grid) then
         if (associated(amr_grid%Pa)) then
-           if (.not. allocated(arr_1D)) allocate(arr_1D, source=amr_grid%Pa)
+           if (.not. allocated(arr_1D)) allocate(arr_1D, source=leaves_in_file_order(amr_grid%Pa))
            call io_move_to_next_section(iofh0,status)
            call io_read_image(iofh0,arr_1D,status)
-           amr_grid%Pa = (arr_1D * nph1 + amr_grid%Pa * nph2)/nph_tot
+           do row = 1, amr_grid%nleaf_file
+              il = leaf_of_row(row)
+              amr_grid%Pa(il) = (arr_1D(row) * nph1 + amr_grid%Pa(il) * nph2)/nph_tot
+           enddo
            if (allocated(arr_1D)) deallocate(arr_1D)
         endif
         if (associated(amr_grid%P1)) then
@@ -255,10 +259,13 @@ contains
      endif
      if (par%use_amr_grid) then
         if (associated(amr_grid%Pa_new)) then
-           if (.not. allocated(arr_1D)) allocate(arr_1D, source=amr_grid%Pa_new)
+           if (.not. allocated(arr_1D)) allocate(arr_1D, source=leaves_in_file_order(amr_grid%Pa_new))
            call io_move_to_next_section(iofh0,status)
            call io_read_image(iofh0,arr_1D,status)
-           amr_grid%Pa_new = (arr_1D * nph1 + amr_grid%Pa_new * nph2)/nph_tot
+           do row = 1, amr_grid%nleaf_file
+              il = leaf_of_row(row)
+              amr_grid%Pa_new(il) = (arr_1D(row) * nph1 + amr_grid%Pa_new(il) * nph2)/nph_tot
+           enddo
            if (allocated(arr_1D)) deallocate(arr_1D)
         endif
         if (associated(amr_grid%P1_new)) then
@@ -307,10 +314,13 @@ contains
      endif
      if (par%use_amr_grid) then
         if (associated(amr_grid%J)) then
-           if (.not. allocated(arr_2D)) allocate(arr_2D, source=amr_grid%J)
+           if (.not. allocated(arr_2D)) allocate(arr_2D, source=leaves_in_file_order(amr_grid%J))
            call io_move_to_next_section(iofh0,status)
            call io_read_image(iofh0,arr_2D,status)
-           amr_grid%J = (arr_2D * nph1 + amr_grid%J * nph2)/nph_tot
+           do row = 1, amr_grid%nleaf_file
+              il = leaf_of_row(row)
+              amr_grid%J(:,il) = (arr_2D(:,row) * nph1 + amr_grid%J(:,il) * nph2)/nph_tot
+           enddo
            if (allocated(arr_2D)) deallocate(arr_2D)
         endif
         if (associated(amr_grid%J1)) then
@@ -374,10 +384,13 @@ contains
 #ifdef CALCP
         if (par%use_amr_grid) then
            if (associated(amr_grid%Pc)) then
-              if (.not. allocated(arr_1D)) allocate(arr_1D, source=amr_grid%Pc)
+              if (.not. allocated(arr_1D)) allocate(arr_1D, source=leaves_in_file_order(amr_grid%Pc))
               call io_move_to_next_section(iofh0,status)
               call io_read_image(iofh0,arr_1D,status)
-              amr_grid%Pc = (arr_1D * nph1 + amr_grid%Pc * nph2)/nph_tot
+              do row = 1, amr_grid%nleaf_file
+                 il = leaf_of_row(row)
+                 amr_grid%Pc(il) = (arr_1D(row) * nph1 + amr_grid%Pc(il) * nph2)/nph_tot
+              enddo
               if (allocated(arr_1D)) deallocate(arr_1D)
            endif
            if (associated(amr_grid%Pc1)) then
@@ -441,7 +454,7 @@ contains
   if (par%save_Jabs) then
      call io_append_table_column(iofh,'Jabs',grid%Jabs,status,bitpix=par%out_bitpix)
   endif
-  if (trim(par%geometry) == 'plane_atmosphere' .or. trim(par%geometry) == 'spherical_atmosphere') then
+  if (associated(grid%Jabs2)) then
      call io_append_table_column(iofh,'Jabs2',grid%Jabs2,status,bitpix=par%out_bitpix)
   endif
 
@@ -565,7 +578,7 @@ contains
   endif
   if (par%use_amr_grid) then
      if (associated(amr_grid%Pa)) then
-        call io_append_image(iofh,amr_grid%Pa,status,bitpix=par%out_bitpix)
+        call io_append_image(iofh,leaves_in_file_order(amr_grid%Pa),status,bitpix=par%out_bitpix)
         call io_put_keyword(iofh,'EXTNAME','Pa_AMR', 'P_alpha per leaf (number of scattering)',status)
         call put_amr_JPa_axes(iofh,status)
      endif
@@ -602,7 +615,7 @@ contains
   endif
   if (par%use_amr_grid) then
      if (associated(amr_grid%Pa_new)) then
-        call io_append_image(iofh,amr_grid%Pa_new,status,bitpix=par%out_bitpix)
+        call io_append_image(iofh,leaves_in_file_order(amr_grid%Pa_new),status,bitpix=par%out_bitpix)
         call io_put_keyword(iofh,'EXTNAME','Pa_AMR_new', 'P_alpha per leaf (new_method)',status)
         call put_amr_JPa_axes(iofh,status)
      endif
@@ -639,7 +652,7 @@ contains
   endif
   if (par%use_amr_grid) then
      if (associated(amr_grid%J)) then
-        call io_append_image(iofh,amr_grid%J,status,bitpix=par%out_bitpix)
+        call io_append_image(iofh,leaves_in_file_order(amr_grid%J),status,bitpix=par%out_bitpix)
         call io_put_keyword(iofh,'EXTNAME','Jx_AMR','J(x) per leaf (mean intensity)',status)
         call put_amr_JPa_axes(iofh,status)
      endif
@@ -710,7 +723,7 @@ contains
      if (par%use_amr_grid) then
         !--- AMR conversion-rate maps: leaf (Pconv_AMR) or radial/cyl profile.
         if (associated(amr_grid%Pc)) then
-           call io_append_image(iofh,amr_grid%Pc,status,bitpix=par%out_bitpix)
+           call io_append_image(iofh,leaves_in_file_order(amr_grid%Pc),status,bitpix=par%out_bitpix)
            call io_put_keyword(iofh,'EXTNAME','Pconv_AMR','conversion rate per atom per leaf (ly_beta)',status)
            call put_amr_JPa_axes(iofh,status)
         endif
@@ -1558,7 +1571,7 @@ contains
   call io_put_keyword(iofh,'geom_JPa', amr_grid%geometry_JPa, 'JPa geometry (3/2/1/-1)',status)
   select case (amr_grid%geometry_JPa)
   case (3)
-     call io_put_keyword(iofh,'nleaf', amr_grid%nleaf, 'number of AMR leaves',status)
+     call io_put_keyword(iofh,'nleaf', amr_grid%nleaf_file, 'number of AMR leaves',status)
   case (2)
      call io_put_keyword(iofh,'nr',   amr_grid%nr_JPa,   'number of radial bins',status)
      call io_put_keyword(iofh,'rmax', amr_grid%rmax_JPa, 'outer radius of radial bins',status)

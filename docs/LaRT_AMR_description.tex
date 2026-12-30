@@ -108,23 +108,19 @@ cells are inserted at whatever level the input data specify.
 
 Support for arbitrary level jumps is built into the traversal layer:
 \begin{itemize}
-  \item The face-neighbor table (Section~\ref{sec:neighbor}) returns the
-        face neighbor on the same level when it is itself a leaf, a
-        \emph{coarser} leaf when refinement is absent on the other side,
-        or an \emph{internal} cell when the neighbor side is more refined.
-  \item \texttt{amr\_next\_leaf} (Section~\ref{sec:next_leaf}) handles the
-        more-refined case by descending the octree from the stored
-        internal cell through as many levels as needed until a leaf is
-        reached.  The descent cost is $O(\Delta\ell)$ with
-        $\Delta\ell = \ell_\mathrm{max} - \ell_i$, so any level difference
-        is accommodated at no algorithmic penalty beyond the descent
-        depth.
+  \item The table of the leaves (Section~\ref{sec:neighbor}) holds, for each
+        face, the leaf behind it if that is of the same size or larger, or
+        the \emph{internal} cell of the same size if that side is more refined.
+  \item The ray walk (Section~\ref{sec:next_leaf}) goes from there to a parent
+        or a child cell level by level, so its cost is
+        $O(\Delta\ell)$ with $\Delta\ell$ the difference of the levels of the
+        two leaves.
 \end{itemize}
 
 RAMSES snapshots arriving through \texttt{convert\_ramses\_to\_generic}
 are of course already 2:1 balanced and remain so in the generic file;
 data from sources that do not impose the constraint (manually constructed
-grids, the bundled Python generators such as
+grids, the Python generators such as
 \texttt{make\_amr\_sphere\_radial.py}, custom converters) are accepted
 as-is.
 
@@ -139,14 +135,12 @@ for the tree topology:
 \hline
 Array & Dimension & Content \\
 \hline
-\texttt{parent(:)}      & $N_\mathrm{cells}$        & parent cell index (0 for root) \\
 \texttt{children(:,:)}  & $8 \times N_\mathrm{cells}$ & child indices; 0 = leaf \\
-\texttt{level(:)}       & $N_\mathrm{cells}$        & refinement level (0 = root) \\
 \texttt{cx, cy, cz}     & $N_\mathrm{cells}$        & cell center coordinates (code units) \\
 \texttt{ch(:)}          & $N_\mathrm{cells}$        & cell half-width (code units) \\
 \texttt{ileaf(:)}       & $N_\mathrm{cells}$        & $> 0$: leaf index; 0: internal \\
 \texttt{icell\_of\_leaf(:)} & $N_\mathrm{leaf}$     & cell index for each leaf \\
-\texttt{neighbor(:,:)}  & $6 \times N_\mathrm{cells}$ & face-neighbor table (see Section~\ref{sec:neighbor}) \\
+\texttt{leaf\_table(:,:)} & $8 \times N_\mathrm{leaf}$ & what lies behind each face, level, cube of equal leaves (Section~\ref{sec:neighbor}) \\
 \hline
 \end{tabular}
 \end{center}
@@ -243,37 +237,52 @@ The algorithm is as follows:
   \end{enumerate}
 \end{enumerate}
 
-The array is grown dynamically (doubled) if the pre-allocated size is exceeded.
+The arrays are grown (doubled) if the pre-allocated size is exceeded.  Two leaves
+that share a part of the box stop the run, and so does a level above 21, the
+deepest level that a 64-bit Morton number can hold.
 
-\subsection{Face-Neighbor Precomputation: \texttt{amr\_build\_neighbors}}
+\subsection{Empty Leaves and the Order of the Leaves}
+\label{sec:leaf_order}
+
+\begin{sloppypar}
+The leaf file need not fill the box.  After the leaves are inserted, every child
+that is missing in a divided cell becomes an \emph{empty leaf}: zero opacity, zero
+velocity, and the Doppler width of \texttt{par\%temperature}.  The leaves of the
+grid therefore always fill the box, and a ray that crosses a part of the box
+without data goes on to the matter behind it.  The number of added leaves is
+written to the log.  \texttt{amr\_grid\%nleaf} includes them;
+\texttt{amr\_grid\%nleaf\_file} is the number of leaves in the file.
+\end{sloppypar}
+
+\begin{sloppypar}
+The cells are then numbered depth first, the children of a cell in the order of
+their octants.  This puts the leaves in \emph{Morton order}, whatever the order of
+the file.  \texttt{amr\_build\_tree} returns \texttt{row\_of\_leaf}, the row of the
+file each leaf comes from (0 for an empty leaf), and
+\texttt{amr\_put\_in\_leaf\_order} puts the columns of the file in the order of the
+leaves.  Output arrays over the leaves (\texttt{Pa\_AMR}, \texttt{Jx\_AMR},
+\texttt{Pconv\_AMR}) are written in the order of the rows of the file, without the
+empty leaves (\texttt{leaves\_in\_file\_order}).
+\end{sloppypar}
+
+\subsection{Table of the Leaves: \texttt{leaf\_table}}
 \label{sec:neighbor}
 
-After the tree is built, \texttt{amr\_build\_neighbors} pre-computes a
-$6 \times N_\mathrm{cells}$ neighbor table.  Entry
-$\texttt{neighbor}(f, i)$ stores the cell index of the neighbor of cell $i$
-across face $f$, using the face convention:
+\texttt{amr\_build\_leaf\_table} fills the $8 \times N_\mathrm{leaf}$ table
+\texttt{leaf\_table}.  Rows 1--6 describe what lies behind each face of the leaf,
+with the face convention
 \begin{equation}
   f = 1{:}+x,\quad 2{:}-x,\quad 3{:}+y,\quad 4{:}-y,\quad 5{:}+z,\quad 6{:}-z.
 \end{equation}
-A value of 0 means the face is on the domain boundary.
-
-For each cell $i$, the routine probes the point just outside each face
-(offset $h \times 10^{-8}$ from the face) and descends the tree to the cell
-at level $\le \ell_i$ that contains that probe point:
-\begin{equation}
-  \texttt{neighbor}(f, i) = \texttt{amr\_find\_cell\_at\_level}
-    \!\left(c_i + h_f\hat{e}_f,\; \ell_i\right),
-\end{equation}
-where $h_f$ is the signed probe offset along face direction $f$ and
-$\hat{e}_f$ is the corresponding unit vector.
-
-The result may be a leaf cell at the same level, a leaf at a coarser level
-(if the grid is not refined there), or an internal cell at the same level
-(if the neighbor side is \emph{more} refined than cell $i$).  The last case
-is handled at runtime by \texttt{amr\_next\_leaf} (Section~\ref{sec:next_leaf}).
-
-This table is built once and then used for O(1) boundary crossings throughout
-the simulation.
+\begin{itemize}
+  \item $> 0$: the leaf there, of the same size or larger;
+  \item $< 0$: minus the index of the cell of the same size there, which is
+        divided further;
+  \item $0$: the outside of the box.
+\end{itemize}
+Row 7 (\texttt{ROW\_LEVEL}) is the level of the leaf.  Row 8 (\texttt{ROW\_CUBE}) is
+the exponent $m$ of the largest cell of the tree that holds the leaf and consists
+of $8^m$ leaves of its size.
 
 %=============================================================================
 \section{Cell-Crossing Algorithms}
@@ -290,54 +299,49 @@ The depth is at most $\ell_\mathrm{max}$, the maximum AMR level.
 This function is used only at photon injection (once per photon) and as a
 fallback if \texttt{photon\%icell\_amr} is not yet set.
 
-\subsection{Cell-Exit Distance: \texttt{amr\_cell\_exit}}
-
-Given a photon at position $(x, y, z)$ inside cell $i$ with direction
-$(k_x, k_y, k_z)$, \texttt{amr\_cell\_exit} computes the distance $t_\mathrm{exit}$
-to the nearest cell face and identifies which face $f$ is crossed.
-
-For each axis $\alpha \in \{x, y, z\}$ with cell center $c_\alpha$ and
-half-width $h$, the distances to the $\pm$ faces are:
-\begin{equation}
-  t_\alpha^+ = \frac{c_\alpha + h - \alpha}{k_\alpha}, \quad
-  t_\alpha^- = \frac{c_\alpha - h - \alpha}{k_\alpha},
-\end{equation}
-with $t = \infty$ (implemented as \texttt{hugest}) when the direction component
-is zero or points away from the face.  The exit is the minimum over all six
-half-space times:
-\begin{equation}
-  t_\mathrm{exit} = \min(t_x^+,\, t_x^-,\, t_y^+,\, t_y^-,\, t_z^+,\, t_z^-),
-\end{equation}
-and $f$ is the index of the minimizing element (1–6 in the convention above).
-
-\subsection{Next Leaf After a Face Crossing: \texttt{amr\_next\_leaf}}
+\subsection{Walk of a Ray through the Leaves}
 \label{sec:next_leaf}
 
-\begin{sloppypar}
-After the photon crosses face $f$ of cell $i$ and the position has been updated
-to $(x, y, z)$ at the face, \texttt{amr\_next\_leaf}$(i, f, x, y, z)$ returns
-the leaf index of the cell the photon enters.  The algorithm is:
-\end{sloppypar}
+A straight ray is followed with three routines that share the state
+\texttt{ray\_walk\_type}:
+\begin{verbatim}
+  call ray_walk_start(ray, il, x, y, z, kx, ky, kz)
+  do while (ray%il > 0)
+     call ray_walk_segment(ray, seg)     ! path length in leaf ray%il
+     ...
+     call ray_walk_cross(ray)            ! to the next leaf; 0 outside
+  end do
+\end{verbatim}
 
+Most flights of a resonance-line photon end in the leaf they start in.
+\texttt{ray\_walk\_start} therefore finds the faces of that leaf only, and what a
+crossing needs (Morton number, $\Delta t_\alpha$) is set at the first crossing.
+
+\paragraph{Path lengths.}
+For each axis $\alpha$ the state holds $t_\alpha$, the path length from the start of
+the ray to the next cell face normal to $\alpha$, and
+$\Delta t_\alpha = 2h/|k_\alpha|$, the path length across a cell of the present size.
+The ray leaves the leaf at $\min(t_x, t_y, t_z)$, and only the $t_\alpha$ of the axis
+crossed advances, by $\Delta t_\alpha$ (Amanatides \& Woo 1987).  Along an axis with
+$k_\alpha = 0$ the ray meets no face.  The position is always
+$\mathbf{r}_0 + t\,\hat{k}$.
+
+\paragraph{Next leaf.}
+The Morton number of a cell holds the bits of its three integer coordinates in turn.
+A step to the next cell along one axis adds 1 to every third bit, which is a single
+integer addition once the bits of the other two axes are set so that a carry passes
+them.  Because the leaves are in Morton order, inside a cube of $8^m$ leaves of one
+size (\texttt{ROW\_CUBE}) the leaf index changes by the same amount as the Morton
+number, and no table is read.  Where the ray leaves such a cube, the next leaf comes
+from \texttt{leaf\_table}:
 \begin{enumerate}
-  \item Look up $\texttt{ineigh} = \texttt{neighbor}(f, i)$.  If zero, the photon
-        has left the domain; return 0.
-  \item If $\texttt{ileaf(ineigh)} > 0$, the neighbor is already a leaf; return
-        $\texttt{ileaf(ineigh)}$.
-  \item Otherwise the neighbor is an internal cell at a finer level.  Descend:
-        \begin{enumerate}
-          \item Compute $i_\mathrm{oct}$ from the actual crossing position
-                $(x, y, z)$ and the center of \texttt{ineigh}.
-          \item $\texttt{ineigh} \leftarrow \texttt{children}(i_\mathrm{oct}, \texttt{ineigh})$.
-          \item Repeat until $\texttt{ileaf(ineigh)} > 0$.
-        \end{enumerate}
-  \item Return $\texttt{ileaf(ineigh)}$.
+  \item a leaf of the same size or larger: $t_\alpha$, $\Delta t_\alpha$ and the Morton
+        number are taken to the parent cell, once for each level of difference;
+  \item a cell that is divided further: they are taken to the child cell the ray is
+        in, level by level, until a leaf is reached;
+  \item the outside of the box: Section~\ref{sec:amr-boundary}.
 \end{enumerate}
-
-Step~1 is O(1); the descent in step~3 traverses at most
-$\Delta\ell = \ell_\mathrm{max} - \ell_i$ extra levels, which is typically
-one or two.  In practice this makes cell-boundary crossings effectively O(1)
-for any AMR grid.
+Any difference of level between adjacent leaves is allowed.
 
 %=============================================================================
 \section{Grid Initialization}
@@ -353,8 +357,9 @@ following sequence:
         Each rank therefore holds a full copy of the tree (appropriate for
         moderate grid sizes).
 
-  \item \textbf{Build octree.}  Call \texttt{amr\_build\_tree} and
-        \texttt{amr\_build\_neighbors}.
+  \item \textbf{Build octree.}  Call \texttt{amr\_build\_tree}, which also adds the
+        empty leaves and fills \texttt{leaf\_table}, and put the columns of the file in
+        the order of the leaves (Section~\ref{sec:leaf_order}).
 
   \item \textbf{Compute cell-by-cell Doppler and Voigt parameters.}  For leaf $\ell$:
         \begin{equation}
@@ -448,6 +453,12 @@ $\tau \approx \langle\bar\kappa_0\rangle\,L_\mathrm{box}$
 that underestimates $\tau_\mathrm{pole}$ for centrally concentrated clouds such
 as a sphere.
 
+With \texttt{par\%xyz\_symmetry} the AMR file holds one octant with its lower corner
+at $(0,0,0)$.  The center of the medium is then that corner, from where the ray is
+traced, and \texttt{par\%rmax} is $L_\mathrm{box}$ instead of $L_\mathrm{box}/2$.
+With \texttt{par\%xy\_symmetry} the file holds one quarter with its lower $x$ and $y$
+faces at 0, and the center of the medium is the middle of its edge $x = y = 0$.
+
 %=============================================================================
 \section{Photon Propagation}
 %=============================================================================
@@ -470,10 +481,8 @@ The photon state is represented by:
 
 The loop at each step $n$:
 \begin{enumerate}
-  \item Convert leaf index to cell index:
-        $i = \texttt{icell\_of\_leaf}(\ell)$.
-  \item Compute the exit distance and exit face:
-        $(t_\mathrm{exit}, f) = \texttt{amr\_cell\_exit}(i, x, y, z, k_x, k_y, k_z)$.
+  \item Compute the path length $\Delta s$ in the leaf with
+        \texttt{ray\_walk\_segment}.
   \item Evaluate the opacity at the current frequency:
         \begin{equation}
           \kappa = \bar\kappa_{0,\ell}\,\phi(x_\nu, a_\ell)
@@ -481,23 +490,14 @@ The loop at each step $n$:
                   \quad (\text{with dust, if present}),
         \end{equation}
         where $\phi(x, a)$ is the Voigt function.
-  \item Update accumulated optical depth:
-        $\tau \leftarrow \tau + \kappa\,t_\mathrm{exit}$.
-  \item \textbf{If $\tau \ge \tau_\mathrm{in}$}: backtrack to the exact
-        interaction point (Section~\ref{sec:overshoot}) and exit the loop.
-  \item Otherwise: advance position to the face,
-        \begin{equation}
-          (x, y, z) \leftarrow (x + t_\mathrm{exit}\,k_x,\;
-                                 y + t_\mathrm{exit}\,k_y,\;
-                                 z + t_\mathrm{exit}\,k_z).
-        \end{equation}
-  \item Look up the next leaf:
-        $\ell' = \texttt{amr\_next\_leaf}(i, f, x, y, z)$.
+  \item \textbf{If $\tau + \kappa\,\Delta s \ge \tau_\mathrm{in}$}: the interaction
+        point lies in this leaf (Section~\ref{sec:overshoot}); exit the loop.
+  \item Otherwise $\tau \leftarrow \tau + \kappa\,\Delta s$, and
+        \texttt{ray\_walk\_cross} gives the next leaf $\ell'$.
   \item If $\ell' = 0$, the photon has escaped; set
         \texttt{photon\%inside = .false.} and exit.
   \item Apply the frequency shift (Section~\ref{sec:freqshift}):
-        $x_\nu \leftarrow x_\nu'$.
-  \item Set $\ell \leftarrow \ell'$ and continue.
+        $x_\nu \leftarrow x_\nu'$, set $\ell \leftarrow \ell'$ and continue.
 \end{enumerate}
 
 \subsection{Frequency Shift at Cell Boundaries}
@@ -531,25 +531,19 @@ and the new dimensionless frequency is:
 This formula transforms between the comoving frames of two cells with
 different temperatures and bulk velocities in a single step.
 
-\subsection{Overshoot Correction}
+\subsection{The Interaction Point}
 \label{sec:overshoot}
 
-When $\tau > \tau_\mathrm{in}$ after stepping across a cell, the photon
-actually stopped inside the cell.  The exact interaction distance is found
-by backtracking:
+In the leaf where $\tau + \kappa\,\Delta s \ge \tau_\mathrm{in}$ the photon covers only
+the path length
 \begin{equation}
-  \Delta s_\mathrm{back} = \frac{\tau - \tau_\mathrm{in}}{\kappa}.
+  \Delta s = \frac{\tau_\mathrm{in} - \tau}{\kappa},
 \end{equation}
-The total displacement from the entry point is then
-$d = d + t_\mathrm{exit} - \Delta s_\mathrm{back}$, and the final position is
-\begin{equation}
-  (x, y, z) \leftarrow (\texttt{photon\%}x + d\,k_x,\;
-                         \texttt{photon\%}y + d\,k_y,\;
-                         \texttt{photon\%}z + d\,k_z).
-\end{equation}
-Note that the position update is accumulated as a single floating-point
-addition from the \emph{original} entry point (not from successive face crossings),
-which preserves numerical precision.
+and the final position is $\mathbf{r}_0 + (t + \Delta s)\,\hat{k}$, with
+$\mathbf{r}_0$ the start of the ray (or the last point on a periodic or mirror face)
+and $t$ the path length from there to the point where the ray entered the leaf.  The
+position is thus computed from the starting point in one step, not from successive
+face crossings, which preserves numerical precision.
 
 \subsection{Photon Escape and Spectrum Accumulation}
 
@@ -574,34 +568,30 @@ and the photon weight is accumulated into $\texttt{amr\_grid\%Jout}(i_\nu)$.
 \subsection{Boundary Handling: Periodicity and Symmetry Planes}
 \label{sec:amr-boundary}
 
-When \texttt{amr\_next\_leaf} returns no neighbor at a face crossing
-(\texttt{il\_new} $\le 0$), the AMR raytrace inspects the same global
-flags that select the Cartesian \texttt{raytrace\_to\_tau\_car\_xyper},
-\texttt{\_xysym}, and \texttt{\_xyzsym} variants:
+When the ray meets a face of the box, \texttt{ray\_walk\_cross} (in
+\texttt{ray\_walk\_box\_face}) applies the same global flags that select the Cartesian
+\texttt{raytrace\_to\_tau\_car\_xyper}, \texttt{\_xysym}, and \texttt{\_xyzsym}
+variants.  All AMR ray tracers therefore treat the faces in the same way:
 
 \begin{description}
   \item[\texttt{par\%xy\_periodic}] (e.g.\ \texttt{plane\_atmosphere}):
-        the photon position wraps to the opposite face on the $x$ and $y$
-        sides,
-        \begin{align*}
-          \text{face } +x &: \quad x \leftarrow x - \texttt{amr\%xrange}, \\
-          \text{face } -x &: \quad x \leftarrow x + \texttt{amr\%xrange}, \\
-          \text{face } +y &: \quad y \leftarrow y - \texttt{amr\%yrange}, \\
-          \text{face } -y &: \quad y \leftarrow y + \texttt{amr\%yrange},
-        \end{align*}
-        and the leaf is re-located via \texttt{amr\_find\_leaf}.  Faces
-        $\pm z$ remain escape boundaries.
+        at an $x$ or $y$ face the ray enters again at the opposite face; the leaf
+        there is found with \texttt{amr\_find\_leaf}.  Faces $\pm z$ remain escape
+        boundaries.
 
   \item[\texttt{par\%xy\_symmetry}] (mirror at $x=x_\mathrm{min}$ and
         $y=y_\mathrm{min}$): on the $-x$ face the direction is reflected
         ($k_x \to -k_x$); on the $-y$ face $k_y \to -k_y$.  In both
-        cases the photon stays in the same leaf
-        (\texttt{il\_new}~$=$~\texttt{il}).  Other faces remain escape
+        cases the photon stays in the same leaf.  Other faces remain escape
         boundaries.
 
   \item[\texttt{par\%xyz\_symmetry}] same as \texttt{xy\_symmetry} with
         an additional $k_z \to -k_z$ on the $-z$ face.
 \end{description}
+
+The coordinate normal to the face is set to the value of the face, and the walk
+starts anew from that point.  A caller therefore takes the direction from
+\texttt{ray\%k} and sums the segments for the length of the path.
 
 \paragraph{Reflection assumption.}
 The reflection is treated as specular at the leaf face, which assumes
@@ -1092,9 +1082,10 @@ No normalization error is present.
         maintained through integer index arrays.  This avoids pointer
         indirection and is cache-friendly.
 
-  \item \textbf{Precomputed face-neighbor table.}  Built once before the
-        simulation loop.  Boundary crossings cost O(1) (plus O($\Delta\ell$)
-        descent into finer cells if the neighbor is more refined).
+  \item \textbf{Leaves in Morton order.}  Inside a cube of leaves of one size the
+        next leaf follows from an integer addition.  Elsewhere it is read from a table
+        built once before the simulation loop, plus O($\Delta\ell$) steps where the
+        level changes.
 
   \item \textbf{Cell-by-cell Voigt parameters.}  Each leaf stores its own
         $\Delta\nu_D$ and $a$, supporting arbitrary temperature distributions

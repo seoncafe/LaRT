@@ -442,8 +442,8 @@ contains
      if (trim(par%geometry) == 'sphere') then
         area = fourpi * par%rmax**2 * par%distance2cm**2
      else
-        area = 2.0_wp*(amr_grid%xrange*amr_grid%yrange + amr_grid%yrange*amr_grid%zrange + &
-                       amr_grid%zrange*amr_grid%xrange) * par%distance2cm**2
+        area = 8.0_wp * (amr_grid%half_width(1)*amr_grid%half_width(2) + amr_grid%half_width(2)*amr_grid%half_width(3) + &
+                         amr_grid%half_width(3)*amr_grid%half_width(1)) * par%distance2cm**2
      endif
      norm_out = par%nphotons * intensity_bin_unit * twopi * area
   endif

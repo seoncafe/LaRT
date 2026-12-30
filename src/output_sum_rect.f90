@@ -792,7 +792,7 @@ contains
   ! Cartesian output_normalize_outside convention so that AMR and Cartesian
   ! runs with the SAME par%geometry agree:
   !   par%xy_periodic        -> slab: 2 faces (top+bottom), no area factor
-  !   trim(par%geometry)=='sphere' -> area = 4*pi*rmax^2  (rmax = L_box/2)
+  !   trim(par%geometry)=='sphere' -> area = 4*pi*rmax^2  (rmax = smallest half_width of amr_grid_type)
   !   otherwise ('rectangle'/'box') -> 6-face box area
   ! NOTE: setup.f90 maps the par%geometry='' default to 'sphere', so default
   ! AMR runs keep the sphere convention (unchanged from before this fix); the
@@ -806,10 +806,10 @@ contains
      if (trim(par%geometry) == 'sphere') then
         area = fourpi * par%rmax**2 * par%distance2cm**2
      else
-        ! 6-face area of the AMR box; half-widths are xrange/2, ... so that
-        ! (hx*hy + hy*hz + hz*hx)*8 == 2*(xrange*yrange + yrange*zrange + zrange*xrange)
-        area = 2.0_wp*(amr_grid%xrange*amr_grid%yrange + amr_grid%yrange*amr_grid%zrange + &
-                       amr_grid%zrange*amr_grid%xrange) * par%distance2cm**2
+        ! the 6 faces of the whole box, of which the grid holds one octant with
+        ! xyz_symmetry and one quarter with xy_symmetry
+        area = 8.0_wp * (amr_grid%half_width(1)*amr_grid%half_width(2) + amr_grid%half_width(2)*amr_grid%half_width(3) + &
+                         amr_grid%half_width(3)*amr_grid%half_width(1)) * par%distance2cm**2
      endif
      norm_out = par%nphotons * intensity_bin_unit * twopi * area
   endif

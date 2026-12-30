@@ -1,20 +1,20 @@
 module raytrace_amr_mod
   !-----------------------------------------------------------------------
   ! AMR raytrace routines: octree-traversal equivalents of the Cartesian
-  ! raytrace_car_v2h_refactored.f90 routines.
+  ! routines in raytrace_car.f90.
+  !
+  ! The physical data of the leaves are read from the module variable amr_grid
+  ! of octree_mod.  The grid argument is there for the interface of the
+  ! procedure pointers shared with the Cartesian grid.
   !
   ! Coordinate convention (same as Cartesian):
   !   All positions and path lengths are in CODE UNITS (kpc, pc, etc.).
   !   rhokap is per code unit  →  tau = rhokap * ds   is dimensionless.
   !
-  ! Cell-traversal convention:
-  !   x, y, z  = running absolute position (updated at every face crossing).
-  !   iface    = face index returned by amr_cell_exit:
-  !               1=+x  2=-x  3=+y  4=-y  5=+z  6=-z
-  !
-  ! Cell lookup:
-  !   amr_next_leaf(icell, iface, x, y, z) — O(1) via precomputed neighbor
-  !   table; no position-based tree traversal from root at every step.
+  ! Path of a photon:
+  !   A ray goes from leaf to leaf with ray_walk_start, ray_walk_segment and
+  !   ray_walk_cross of octree_mod.  ray%il is the leaf, seg the path length in
+  !   it, ray%x0 + ray%t*ray%k the present point and ray%k the direction.
   !
   ! Frequency-shift convention (same as Cartesian):
   !   xfreq in the comoving frame of the current cell.
@@ -22,38 +22,22 @@ module raytrace_amr_mod
   !     xfreq_new = (xfreq_old + u_old) * Dfreq_old / Dfreq_new - u_new
   !   where u = dot(v_cell, k_hat)  [velocity in units of v_thermal].
   !
-  ! Boundary handling at face exits when amr_next_leaf returns no neighbor:
-  !
-  !   par%xy_periodic       (e.g. plane_atmosphere):
-  !     iface = 1 (+x) -> x = x - amr_grid%xrange,  re-find leaf
-  !     iface = 2 (-x) -> x = x + amr_grid%xrange,  re-find leaf
-  !     iface = 3 (+y) -> y = y - amr_grid%yrange,  re-find leaf
-  !     iface = 4 (-y) -> y = y + amr_grid%yrange,  re-find leaf
-  !     iface = 5,6   -> photon escapes
-  !
-  !   par%xy_symmetry       (mirror at x=xmin and y=ymin):
-  !     iface = 2 (-x) -> kx -> -kx, stay in same leaf (specular reflection)
-  !     iface = 4 (-y) -> ky -> -ky, stay in same leaf
-  !     other faces   -> photon escapes
-  !
-  !   par%xyz_symmetry      (mirror at x=xmin, y=ymin, z=zmin):
-  !     iface = 2,4,6 -> reflect kx/ky/kz, stay in same leaf
-  !     iface = 1,3,5 -> photon escapes
+  ! Boundaries (ray_walk_box_face of octree_mod):
+  !   par%xy_periodic  (e.g. plane_atmosphere): a ray that meets an x or y face
+  !                    enters again at the opposite face; it escapes through z.
+  !   par%xy_symmetry  : mirrors at x = xmin and y = ymin.
+  !   par%xyz_symmetry : mirrors at x = xmin, y = ymin and z = zmin.
+  !   At any other face the photon escapes.
   !
   ! Reflection assumption: no AMR leaf straddles the reflective plane (i.e.
   ! leaves are aligned so the symmetry plane coincides exactly with leaf
-  ! faces at amr_grid%xmin / ymin / zmin).  Lab-frame frequency is
-  ! preserved across reflection: u1 is recomputed with the new kx/ky/kz and
-  ! photon%xfreq is shifted to xfreq_lab - u1_new (no Dfreq change).
-  !
-  ! Final photon position:
-  !   raytrace_to_tau_amr uses the running x/y/z directly (advanced at face
-  !   crossings and at the in-cell overshoot exit), so wraps and reflections
-  !   do not need a separate offset accumulator.
+  ! faces at xmin / ymin / zmin).  The leaf stays the same at a reflection and
+  ! ray%k changes, so the shift above preserves the lab-frame frequency.
   !-----------------------------------------------------------------------
   use octree_mod
   use voigt_mod
-  use h2_mod, only: h2_on, h2_kappa_D
+  use h2_mod,     only: h2_on, h2_kappa_D
+  use define,     only: wp
   implicit none
   private
 
@@ -71,42 +55,74 @@ module raytrace_amr_mod
 contains
 
   !=========================================================================
+  ! Fluid velocity along the ray in the leaf it is in (units of v_thermal).
+  !=========================================================================
+  real(wp) function velocity_along_ray(ray) result(u)
+    type(ray_walk_type), intent(in) :: ray
+
+    u = amr_grid%vfx(ray%il)*ray%k(1) + amr_grid%vfy(ray%il)*ray%k(2) + amr_grid%vfz(ray%il)*ray%k(3)
+  end function velocity_along_ray
+
+  !=========================================================================
+  ! Go to the next leaf and carry the frequency to its comoving frame.  Where
+  ! the ray leaves the grid (ray%il = 0), u and xfreq remain those of the last
+  ! leaf.
+  !=========================================================================
+  subroutine cross_to_next_leaf(ray, u, xfreq)
+    type(ray_walk_type), intent(inout) :: ray
+    real(wp),            intent(inout) :: u        ! fluid velocity along the ray
+    real(wp),            intent(inout) :: xfreq    ! frequency in the comoving frame
+
+    integer  :: il_old
+    real(wp) :: u_old
+
+    il_old = ray%il
+    u_old  = u
+    call ray_walk_cross(ray)
+    if (ray%il <= 0) return
+
+    u     = velocity_along_ray(ray)
+    xfreq = (xfreq + u_old) * amr_grid%Dfreq(il_old) / amr_grid%Dfreq(ray%il) - u
+  end subroutine cross_to_next_leaf
+
+  !=========================================================================
   ! Walk photon through AMR grid to optical depth tau_in.
   ! Updates photon position, cell index, frequency, and inside flag.
   !=========================================================================
   subroutine raytrace_to_tau_amr(photon, grid, tau_in)
     use define
     implicit none
-    type(photon_type), intent(inout) :: photon
-    type(grid_type),   intent(inout) :: grid   ! unused for AMR physics; kept for interface
-    real(wp),          intent(in)    :: tau_in
+    type(photon_type),   intent(inout) :: photon
+    type(grid_type),     intent(inout) :: grid   ! unused for AMR physics; kept for interface
+    real(wp),            intent(in)    :: tau_in
 
-    integer  :: il, il_new, icell, ix
-    real(wp) :: x, y, z, kx, ky, kz
-    real(wp) :: tau, t_exit, d_step
+    type(ray_walk_type) :: ray
+    integer  :: il, ix
+    logical  :: stops              ! the path ends in this leaf
+    real(wp) :: tau, seg
     real(wp) :: rhokap, rhokapH
-    real(wp) :: u1, u2, Df_old, Df_new, xfreq_ref
-    integer  :: iface
-    logical  :: reflected
+    real(wp) :: u1, xfreq_ref
+#if defined (CALCJ) || defined (CALCPnew)
+    real(wp) :: middle(3)          ! middle of the path in a leaf
+#endif
 
-    x  = photon%x;    y  = photon%y;    z  = photon%z
-    kx = photon%kx;   ky = photon%ky;   kz = photon%kz
     il = photon%icell_amr
-
     if (il <= 0) then
-      il = amr_find_leaf(x, y, z)
+      il = amr_find_leaf(photon%x, photon%y, photon%z)
       if (il <= 0) then
         photon%inside = .false.
         return
       end if
     end if
 
+    call ray_walk_start(ray, il, photon%x, photon%y, photon%z, &
+                        photon%kx, photon%ky, photon%kz)
     tau = 0.0_wp
-    u1  = amr_grid%vfx(il)*kx + amr_grid%vfy(il)*ky + amr_grid%vfz(il)*kz
+    u1  = velocity_along_ray(ray)
 
     do while (photon%inside)
-      icell = amr_grid%icell_of_leaf(il)
-      call amr_cell_exit(icell, x, y, z, kx, ky, kz, t_exit, iface)
+      il = ray%il
+      call ray_walk_segment(ray, seg)
 
       if (photon%iband == 1) then
         rhokapH = amr_grid%rhokap(il) * amr_line_profile(il, photon%xfreq)
@@ -127,112 +143,53 @@ contains
         end if
       end if
 
-      if (tau + t_exit * rhokap >= tau_in) then
-        ! Overshoot: stop inside this cell
-        if (rhokap > 0.0_wp) then
-          d_step = (tau_in - tau) / rhokap
-        else
-          d_step = t_exit
-        end if
-#ifdef CALCJ
-        if (photon%iband == 1) &
-        call add_to_J_amr(photon, il, x + 0.5_wp*d_step*kx, &
-                          y + 0.5_wp*d_step*ky, z + 0.5_wp*d_step*kz, d_step)
-#endif
-#ifdef CALCPnew
-        if (photon%iband == 1) &
-        call add_to_Pnew_amr(photon, il, x + 0.5_wp*d_step*kx, &
-                             y + 0.5_wp*d_step*ky, z + 0.5_wp*d_step*kz, d_step * rhokapH)
-#endif
-        x   = x + d_step * kx
-        y   = y + d_step * ky
-        z   = z + d_step * kz
-        tau = tau_in
-        exit
+      !--- the interaction point lies in this leaf: the path ends there
+      stops = tau + seg*rhokap >= tau_in
+      if (stops) then
+        if (rhokap > 0.0_wp) seg = (tau_in - tau) / rhokap
+      else
+        tau = tau + seg*rhokap
       end if
 
-      ! Advance to face.  amr_next_leaf uses iface (topological) for the
-      ! normal sub-octant bit, so a photon sitting exactly on the face is
-      ! routed correctly without an epsilon nudge.
-      tau = tau + t_exit * rhokap
-      x   = x + t_exit * kx
-      y   = y + t_exit * ky
-      z   = z + t_exit * kz
+#if defined (CALCJ) || defined (CALCPnew)
+      middle = ray%x0 + (ray%t + 0.5_wp*seg)*ray%k
+#endif
 #ifdef CALCJ
       if (photon%iband == 1) &
-      call add_to_J_amr(photon, il, x - 0.5_wp*t_exit*kx, &
-                        y - 0.5_wp*t_exit*ky, z - 0.5_wp*t_exit*kz, t_exit)
+      call add_to_J_amr(photon, il, middle(1), middle(2), middle(3), seg)
 #endif
 #ifdef CALCPnew
       if (photon%iband == 1) &
-      call add_to_Pnew_amr(photon, il, x - 0.5_wp*t_exit*kx, &
-                           y - 0.5_wp*t_exit*ky, z - 0.5_wp*t_exit*kz, t_exit * rhokapH)
+      call add_to_Pnew_amr(photon, il, middle(1), middle(2), middle(3), seg*rhokapH)
 #endif
 
-      ! Next leaf via precomputed neighbor table (O(1) + optional descent)
-      il_new    = amr_next_leaf(icell, iface, x, y, z)
-      reflected = .false.
-
-      if (il_new <= 0) then
-        if (par%xy_periodic) then
-          select case (iface)
-          case (1)
-            x = x - amr_grid%xrange
-          case (2)
-            x = x + amr_grid%xrange
-          case (3)
-            y = y - amr_grid%yrange
-          case (4)
-            y = y + amr_grid%yrange
-          end select
-          if (iface <= 4) il_new = amr_find_leaf(x, y, z)
-        else if (par%xyz_symmetry) then
-          select case (iface)
-          case (2);  kx = -kx; il_new = il; reflected = .true.
-          case (4);  ky = -ky; il_new = il; reflected = .true.
-          case (6);  kz = -kz; il_new = il; reflected = .true.
-          end select
-        else if (par%xy_symmetry) then
-          select case (iface)
-          case (2);  kx = -kx; il_new = il; reflected = .true.
-          case (4);  ky = -ky; il_new = il; reflected = .true.
-          end select
-        end if
-      end if
-
-      if (il_new <= 0) then
-        photon%inside = .false.
+      if (stops) then
+        ray%t = ray%t + seg
         exit
       end if
 
-      ! Frequency shift across cell boundary (or reflection in same cell)
-      Df_old = amr_grid%Dfreq(il)
-      Df_new = amr_grid%Dfreq(il_new)
-      u2     = amr_grid%vfx(il_new)*kx + amr_grid%vfy(il_new)*ky + amr_grid%vfz(il_new)*kz
       !--- band 2 (ly_beta H-alpha) carries a LAB-frame frequency: no comoving shifts.
       if (photon%iband == 1) then
-        if (reflected) then
-          ! Lab-frame frequency invariant: xfreq_lab = xfreq + u1 (old kx,ky,kz)
-          ! After reflection, recompute u1 with new direction; same cell -> Df ratio = 1.
-          photon%xfreq = (photon%xfreq + u1) - u2
-        else
-          photon%xfreq = (photon%xfreq + u1) * Df_old / Df_new - u2
-        end if
+        call cross_to_next_leaf(ray, u1, photon%xfreq)
+      else
+        call ray_walk_cross(ray)
       end if
-      u1 = u2
-
-      il = il_new
+      if (ray%il <= 0) photon%inside = .false.
     end do
 
-    ! Final state (running x/y/z and possibly-reflected kx/ky/kz)
-    photon%x  = x;   photon%y  = y;   photon%z  = z
-    photon%kx = kx;  photon%ky = ky;  photon%kz = kz
+    !--- the point where the path ended or left the box, and the leaf there; the
+    !--- direction differs from the initial one after a reflection
+    photon%x  = ray%x0(1) + ray%t*ray%k(1)
+    photon%y  = ray%x0(2) + ray%t*ray%k(2)
+    photon%z  = ray%x0(3) + ray%t*ray%k(3)
+    photon%kx = ray%k(1)
+    photon%ky = ray%k(2)
+    photon%kz = ray%k(3)
     photon%icell_amr = il
 
     if (.not. photon%inside) then
       if (photon%iband == 1) then
         ! Photon escaped: convert frequency to lab frame and record
-        u1 = amr_grid%vfx(il)*kx + amr_grid%vfy(il)*ky + amr_grid%vfz(il)*kz
         photon%xfreq     = photon%xfreq + u1
         xfreq_ref        = photon%xfreq * (amr_grid%Dfreq(il) / amr_grid%Dfreq_ref)
         photon%xfreq_ref = xfreq_ref
@@ -265,81 +222,39 @@ contains
   subroutine raytrace_to_edge_amr(photon0, grid, tau)
     use define
     implicit none
-    type(photon_type), intent(in)  :: photon0
-    type(grid_type),   intent(in)  :: grid
-    real(wp),          intent(out) :: tau
+    type(photon_type),   intent(in)  :: photon0
+    type(grid_type),     intent(in)  :: grid
+    real(wp),            intent(out) :: tau
 
-    integer  :: il, il_new, icell
-    real(wp) :: x, y, z, kx, ky, kz
-    real(wp) :: t_exit
-    real(wp) :: rhokap, u1, u2, Df_old, Df_new, xfreq_loc
-    integer  :: iface
-    logical  :: reflected
-
-    x  = photon0%x;    y  = photon0%y;    z  = photon0%z
-    kx = photon0%kx;   ky = photon0%ky;   kz = photon0%kz
-    il = photon0%icell_amr
+    type(ray_walk_type) :: ray
+    integer  :: il
+    real(wp) :: seg, rhokap, u1, xfreq_loc
 
     tau = 0.0_wp
+    il  = photon0%icell_amr
     if (il <= 0) then
-      il = amr_find_leaf(x, y, z)
+      il = amr_find_leaf(photon0%x, photon0%y, photon0%z)
       if (il <= 0) return
     end if
 
-    u1        = amr_grid%vfx(il)*kx + amr_grid%vfy(il)*ky + amr_grid%vfz(il)*kz
+    call ray_walk_start(ray, il, photon0%x, photon0%y, photon0%z, &
+                        photon0%kx, photon0%ky, photon0%kz)
+    u1        = velocity_along_ray(ray)
     xfreq_loc = photon0%xfreq
 
-    do
-      icell  = amr_grid%icell_of_leaf(il)
-      call amr_cell_exit(icell, x, y, z, kx, ky, kz, t_exit, iface)
+    do while (ray%il > 0)
+      il = ray%il
+      call ray_walk_segment(ray, seg)
       rhokap = amr_grid%rhokap(il) * amr_line_profile(il, xfreq_loc)
-      if (h2_on) rhokap = rhokap + amr_grid%rhokap(il) * h2_kappa_D(xfreq_loc, amr_grid%Dfreq(il))  !--- H2 peel attenuation
+      !--- H2 peel attenuation
+      if (h2_on) rhokap = rhokap + amr_grid%rhokap(il) * &
+                                   h2_kappa_D(xfreq_loc, amr_grid%Dfreq(il))
       if (par%DGR > 0.0_wp .and. associated(amr_grid%rhokapD)) &
           rhokap = rhokap + amr_grid%rhokapD(il)
-      tau = tau + t_exit * rhokap
+      tau = tau + seg*rhokap
       if (tau >= tau_huge) return
 
-      x = x + t_exit * kx
-      y = y + t_exit * ky
-      z = z + t_exit * kz
-      il_new    = amr_next_leaf(icell, iface, x, y, z)
-      reflected = .false.
-
-      if (il_new <= 0) then
-        if (par%xy_periodic) then
-          select case (iface)
-          case (1); x = x - amr_grid%xrange
-          case (2); x = x + amr_grid%xrange
-          case (3); y = y - amr_grid%yrange
-          case (4); y = y + amr_grid%yrange
-          end select
-          if (iface <= 4) il_new = amr_find_leaf(x, y, z)
-        else if (par%xyz_symmetry) then
-          select case (iface)
-          case (2);  kx = -kx; il_new = il; reflected = .true.
-          case (4);  ky = -ky; il_new = il; reflected = .true.
-          case (6);  kz = -kz; il_new = il; reflected = .true.
-          end select
-        else if (par%xy_symmetry) then
-          select case (iface)
-          case (2);  kx = -kx; il_new = il; reflected = .true.
-          case (4);  ky = -ky; il_new = il; reflected = .true.
-          end select
-        end if
-      end if
-
-      if (il_new <= 0) return
-
-      Df_old    = amr_grid%Dfreq(il)
-      Df_new    = amr_grid%Dfreq(il_new)
-      u2        = amr_grid%vfx(il_new)*kx + amr_grid%vfy(il_new)*ky + amr_grid%vfz(il_new)*kz
-      if (reflected) then
-        xfreq_loc = (xfreq_loc + u1) - u2
-      else
-        xfreq_loc = (xfreq_loc + u1) * Df_old / Df_new - u2
-      end if
-      u1 = u2
-      il = il_new
+      call cross_to_next_leaf(ray, u1, xfreq_loc)
     end do
   end subroutine raytrace_to_edge_amr
 
@@ -353,39 +268,31 @@ contains
   subroutine raytrace_to_edge_amr_dust_Ha(photon0, grid, tau)
     use define
     implicit none
-    type(photon_type), intent(in)  :: photon0
-    type(grid_type),   intent(in)  :: grid
-    real(wp),          intent(out) :: tau
+    type(photon_type),   intent(in)  :: photon0
+    type(grid_type),     intent(in)  :: grid
+    real(wp),            intent(out) :: tau
 
-    integer  :: il, il_new, icell
-    real(wp) :: x, y, z, kx, ky, kz
-    real(wp) :: t_exit, rhokap
-    integer  :: iface
+    type(ray_walk_type) :: ray
+    integer  :: il
+    real(wp) :: seg
 
     tau = 0.0_wp
     if (par%DGR <= 0.0_wp .or. .not. associated(amr_grid%rhokapD)) return
 
-    x  = photon0%x;    y  = photon0%y;    z  = photon0%z
-    kx = photon0%kx;   ky = photon0%ky;   kz = photon0%kz
     il = photon0%icell_amr
     if (il <= 0) then
-      il = amr_find_leaf(x, y, z)
+      il = amr_find_leaf(photon0%x, photon0%y, photon0%z)
       if (il <= 0) return
     end if
 
-    do
-      icell = amr_grid%icell_of_leaf(il)
-      call amr_cell_exit(icell, x, y, z, kx, ky, kz, t_exit, iface)
-      rhokap = amr_grid%rhokapD(il) * par%R_Ha
-      tau = tau + t_exit * rhokap
+    call ray_walk_start(ray, il, photon0%x, photon0%y, photon0%z, &
+                        photon0%kx, photon0%ky, photon0%kz)
+    do while (ray%il > 0)
+      call ray_walk_segment(ray, seg)
+      tau = tau + seg * amr_grid%rhokapD(ray%il) * par%R_Ha
       if (tau >= tau_huge) return
 
-      x = x + t_exit * kx
-      y = y + t_exit * ky
-      z = z + t_exit * kz
-      il_new = amr_next_leaf(icell, iface, x, y, z)
-      if (il_new <= 0) return
-      il = il_new
+      call ray_walk_cross(ray)
     end do
   end subroutine raytrace_to_edge_amr_dust_Ha
 
@@ -395,79 +302,35 @@ contains
   subroutine raytrace_to_edge_tau_gas_amr(photon0, grid, tau_gas)
     use define
     implicit none
-    type(photon_type), intent(in)  :: photon0
-    type(grid_type),   intent(in)  :: grid
-    real(wp),          intent(out) :: tau_gas
+    type(photon_type),   intent(in)  :: photon0
+    type(grid_type),     intent(in)  :: grid
+    real(wp),            intent(out) :: tau_gas
 
-    integer  :: il, il_new, icell
-    real(wp) :: x, y, z, kx, ky, kz
-    real(wp) :: t_exit
-    real(wp) :: rhokap, u1, u2, Df_old, Df_new, xfreq_loc
-    integer  :: iface
-    logical  :: reflected
-
-    x  = photon0%x;    y  = photon0%y;    z  = photon0%z
-    kx = photon0%kx;   ky = photon0%ky;   kz = photon0%kz
-    il = photon0%icell_amr
+    type(ray_walk_type) :: ray
+    integer  :: il
+    real(wp) :: seg, u1, xfreq_loc
 
     tau_gas = 0.0_wp
+    il      = photon0%icell_amr
     if (il <= 0) then
-      il = amr_find_leaf(x, y, z)
+      il = amr_find_leaf(photon0%x, photon0%y, photon0%z)
       if (il <= 0) return
     end if
 
-    u1        = amr_grid%vfx(il)*kx + amr_grid%vfy(il)*ky + amr_grid%vfz(il)*kz
+    call ray_walk_start(ray, il, photon0%x, photon0%y, photon0%z, &
+                        photon0%kx, photon0%ky, photon0%kz)
+    u1        = velocity_along_ray(ray)
     xfreq_loc = photon0%xfreq
 
-    do
-      icell  = amr_grid%icell_of_leaf(il)
-      call amr_cell_exit(icell, x, y, z, kx, ky, kz, t_exit, iface)
-      rhokap  = amr_grid%rhokap(il) * amr_line_profile(il, xfreq_loc)
-      tau_gas = tau_gas + t_exit * rhokap
+    do while (ray%il > 0)
+      il = ray%il
+      call ray_walk_segment(ray, seg)
+      tau_gas = tau_gas + seg * amr_grid%rhokap(il) * amr_line_profile(il, xfreq_loc)
       ! Note: no tau_huge early-out here — sightline tau output must be the
-      ! full integrated value, not capped at exp(-tau)≈0.
+      ! full integrated value, not capped at exp(-tau)≈0 (Cartesian
+      ! raytrace_to_edge_tau_gas in raytrace_car.f90 also runs uncapped).
 
-      x = x + t_exit * kx
-      y = y + t_exit * ky
-      z = z + t_exit * kz
-      il_new    = amr_next_leaf(icell, iface, x, y, z)
-      reflected = .false.
-
-      if (il_new <= 0) then
-        if (par%xy_periodic) then
-          select case (iface)
-          case (1); x = x - amr_grid%xrange
-          case (2); x = x + amr_grid%xrange
-          case (3); y = y - amr_grid%yrange
-          case (4); y = y + amr_grid%yrange
-          end select
-          if (iface <= 4) il_new = amr_find_leaf(x, y, z)
-        else if (par%xyz_symmetry) then
-          select case (iface)
-          case (2);  kx = -kx; il_new = il; reflected = .true.
-          case (4);  ky = -ky; il_new = il; reflected = .true.
-          case (6);  kz = -kz; il_new = il; reflected = .true.
-          end select
-        else if (par%xy_symmetry) then
-          select case (iface)
-          case (2);  kx = -kx; il_new = il; reflected = .true.
-          case (4);  ky = -ky; il_new = il; reflected = .true.
-          end select
-        end if
-      end if
-
-      if (il_new <= 0) return
-
-      Df_old    = amr_grid%Dfreq(il)
-      Df_new    = amr_grid%Dfreq(il_new)
-      u2        = amr_grid%vfx(il_new)*kx + amr_grid%vfy(il_new)*ky + amr_grid%vfz(il_new)*kz
-      if (reflected) then
-        xfreq_loc = (xfreq_loc + u1) - u2
-      else
-        xfreq_loc = (xfreq_loc + u1) * Df_old / Df_new - u2
-      end if
-      u1 = u2
-      il = il_new
+      call cross_to_next_leaf(ray, u1, xfreq_loc)
     end do
   end subroutine raytrace_to_edge_tau_gas_amr
 
@@ -477,79 +340,32 @@ contains
   subroutine raytrace_to_edge_column_amr(photon0, grid, N_gas, tau_dust)
     use define
     implicit none
-    type(photon_type), intent(in)  :: photon0
-    type(grid_type),   intent(in)  :: grid
-    real(wp),          intent(out) :: N_gas, tau_dust
+    type(photon_type),   intent(in)  :: photon0
+    type(grid_type),     intent(in)  :: grid
+    real(wp),            intent(out) :: N_gas, tau_dust
 
-    integer  :: il, il_new, icell
-    real(wp) :: x, y, z, kx, ky, kz
-    real(wp) :: t_exit
-    real(wp) :: u1, u2, Df_old, Df_new, xfreq_loc
-    integer  :: iface
-    logical  :: reflected
-
-    x  = photon0%x;    y  = photon0%y;    z  = photon0%z
-    kx = photon0%kx;   ky = photon0%ky;   kz = photon0%kz
-    il = photon0%icell_amr
+    type(ray_walk_type) :: ray
+    integer  :: il
+    real(wp) :: seg
 
     N_gas    = 0.0_wp
     tau_dust = 0.0_wp
+    il       = photon0%icell_amr
     if (il <= 0) then
-      il = amr_find_leaf(x, y, z)
+      il = amr_find_leaf(photon0%x, photon0%y, photon0%z)
       if (il <= 0) return
     end if
 
-    u1        = amr_grid%vfx(il)*kx + amr_grid%vfy(il)*ky + amr_grid%vfz(il)*kz
-    xfreq_loc = photon0%xfreq
-
-    do
-      icell  = amr_grid%icell_of_leaf(il)
-      call amr_cell_exit(icell, x, y, z, kx, ky, kz, t_exit, iface)
-      N_gas  = N_gas + t_exit * amr_grid%rhokap(il) * amr_grid%Dfreq(il) / line%cross0
+    call ray_walk_start(ray, il, photon0%x, photon0%y, photon0%z, &
+                        photon0%kx, photon0%ky, photon0%kz)
+    do while (ray%il > 0)
+      il = ray%il
+      call ray_walk_segment(ray, seg)
+      N_gas = N_gas + seg * amr_grid%rhokap(il) * amr_grid%Dfreq(il) / line%cross0
       if (par%DGR > 0.0_wp .and. associated(amr_grid%rhokapD)) &
-          tau_dust = tau_dust + t_exit * amr_grid%rhokapD(il)
+          tau_dust = tau_dust + seg * amr_grid%rhokapD(il)
 
-      x = x + t_exit * kx
-      y = y + t_exit * ky
-      z = z + t_exit * kz
-      il_new    = amr_next_leaf(icell, iface, x, y, z)
-      reflected = .false.
-
-      if (il_new <= 0) then
-        if (par%xy_periodic) then
-          select case (iface)
-          case (1); x = x - amr_grid%xrange
-          case (2); x = x + amr_grid%xrange
-          case (3); y = y - amr_grid%yrange
-          case (4); y = y + amr_grid%yrange
-          end select
-          if (iface <= 4) il_new = amr_find_leaf(x, y, z)
-        else if (par%xyz_symmetry) then
-          select case (iface)
-          case (2);  kx = -kx; il_new = il; reflected = .true.
-          case (4);  ky = -ky; il_new = il; reflected = .true.
-          case (6);  kz = -kz; il_new = il; reflected = .true.
-          end select
-        else if (par%xy_symmetry) then
-          select case (iface)
-          case (2);  kx = -kx; il_new = il; reflected = .true.
-          case (4);  ky = -ky; il_new = il; reflected = .true.
-          end select
-        end if
-      end if
-
-      if (il_new <= 0) return
-
-      Df_old    = amr_grid%Dfreq(il)
-      Df_new    = amr_grid%Dfreq(il_new)
-      u2        = amr_grid%vfx(il_new)*kx + amr_grid%vfy(il_new)*ky + amr_grid%vfz(il_new)*kz
-      if (reflected) then
-        xfreq_loc = (xfreq_loc + u1) - u2
-      else
-        xfreq_loc = (xfreq_loc + u1) * Df_old / Df_new - u2
-      end if
-      u1 = u2
-      il = il_new
+      call ray_walk_cross(ray)
     end do
   end subroutine raytrace_to_edge_column_amr
 
@@ -559,88 +375,45 @@ contains
   subroutine raytrace_to_dist_amr(photon0, grid, dist_in, tau)
     use define
     implicit none
-    type(photon_type), intent(in)  :: photon0
-    type(grid_type),   intent(in)  :: grid
-    real(wp),          intent(in)  :: dist_in
-    real(wp),          intent(out) :: tau
+    type(photon_type),   intent(in)  :: photon0
+    type(grid_type),     intent(in)  :: grid
+    real(wp),            intent(in)  :: dist_in
+    real(wp),            intent(out) :: tau
 
-    integer  :: il, il_new, icell
-    real(wp) :: x, y, z, kx, ky, kz
-    real(wp) :: d, t_exit
-    real(wp) :: rhokap, u1, u2, Df_old, Df_new, xfreq_loc
-    integer  :: iface
-    logical  :: reflected
-
-    x  = photon0%x;    y  = photon0%y;    z  = photon0%z
-    kx = photon0%kx;   ky = photon0%ky;   kz = photon0%kz
-    il = photon0%icell_amr
+    type(ray_walk_type) :: ray
+    integer  :: il
+    real(wp) :: d              ! path length from the photon to the present point
+    real(wp) :: seg, rhokap, u1, xfreq_loc
 
     tau = 0.0_wp
+    il  = photon0%icell_amr
     if (il <= 0) then
-      il = amr_find_leaf(x, y, z)
+      il = amr_find_leaf(photon0%x, photon0%y, photon0%z)
       if (il <= 0) return
     end if
 
+    call ray_walk_start(ray, il, photon0%x, photon0%y, photon0%z, &
+                        photon0%kx, photon0%ky, photon0%kz)
     d         = 0.0_wp
-    u1        = amr_grid%vfx(il)*kx + amr_grid%vfy(il)*ky + amr_grid%vfz(il)*kz
+    u1        = velocity_along_ray(ray)
     xfreq_loc = photon0%xfreq
 
-    do
-      icell  = amr_grid%icell_of_leaf(il)
-      call amr_cell_exit(icell, x, y, z, kx, ky, kz, t_exit, iface)
+    do while (ray%il > 0)
+      il = ray%il
+      call ray_walk_segment(ray, seg)
       rhokap = amr_grid%rhokap(il) * amr_line_profile(il, xfreq_loc)
       if (par%DGR > 0.0_wp .and. associated(amr_grid%rhokapD)) &
           rhokap = rhokap + amr_grid%rhokapD(il)
 
-      if (d + t_exit >= dist_in) then
+      if (d + seg >= dist_in) then
         tau = tau + (dist_in - d) * rhokap
         return
       end if
-      tau = tau + t_exit * rhokap
+      tau = tau + seg*rhokap
       if (tau >= tau_huge) return
 
-      d = d + t_exit
-      x = x + t_exit * kx
-      y = y + t_exit * ky
-      z = z + t_exit * kz
-      il_new    = amr_next_leaf(icell, iface, x, y, z)
-      reflected = .false.
-
-      if (il_new <= 0) then
-        if (par%xy_periodic) then
-          select case (iface)
-          case (1); x = x - amr_grid%xrange
-          case (2); x = x + amr_grid%xrange
-          case (3); y = y - amr_grid%yrange
-          case (4); y = y + amr_grid%yrange
-          end select
-          if (iface <= 4) il_new = amr_find_leaf(x, y, z)
-        else if (par%xyz_symmetry) then
-          select case (iface)
-          case (2);  kx = -kx; il_new = il; reflected = .true.
-          case (4);  ky = -ky; il_new = il; reflected = .true.
-          case (6);  kz = -kz; il_new = il; reflected = .true.
-          end select
-        else if (par%xy_symmetry) then
-          select case (iface)
-          case (2);  kx = -kx; il_new = il; reflected = .true.
-          case (4);  ky = -ky; il_new = il; reflected = .true.
-          end select
-        end if
-      end if
-
-      if (il_new <= 0) return
-
-      Df_old    = amr_grid%Dfreq(il)
-      Df_new    = amr_grid%Dfreq(il_new)
-      u2        = amr_grid%vfx(il_new)*kx + amr_grid%vfy(il_new)*ky + amr_grid%vfz(il_new)*kz
-      if (reflected) then
-        xfreq_loc = (xfreq_loc + u1) - u2
-      else
-        xfreq_loc = (xfreq_loc + u1) * Df_old / Df_new - u2
-      end if
-      u1 = u2
-      il = il_new
+      d = d + seg
+      call cross_to_next_leaf(ray, u1, xfreq_loc)
     end do
   end subroutine raytrace_to_dist_amr
 
@@ -650,84 +423,42 @@ contains
   subroutine raytrace_to_dist_tau_gas_amr(photon0, grid, dist_in, tau_gas)
     use define
     implicit none
-    type(photon_type), intent(in)  :: photon0
-    type(grid_type),   intent(in)  :: grid
-    real(wp),          intent(in)  :: dist_in
-    real(wp),          intent(out) :: tau_gas
+    type(photon_type),   intent(in)  :: photon0
+    type(grid_type),     intent(in)  :: grid
+    real(wp),            intent(in)  :: dist_in
+    real(wp),            intent(out) :: tau_gas
 
-    integer  :: il, il_new, icell
-    real(wp) :: x, y, z, kx, ky, kz
-    real(wp) :: d, t_exit
-    real(wp) :: rhokap, u1, u2, Df_old, Df_new, xfreq_loc
-    integer  :: iface
-    logical  :: reflected
-
-    x  = photon0%x;    y  = photon0%y;    z  = photon0%z
-    kx = photon0%kx;   ky = photon0%ky;   kz = photon0%kz
-    il = photon0%icell_amr
+    type(ray_walk_type) :: ray
+    integer  :: il
+    real(wp) :: d              ! path length from the photon to the present point
+    real(wp) :: seg, rhokap, u1, xfreq_loc
 
     tau_gas = 0.0_wp
+    il      = photon0%icell_amr
     if (il <= 0) then
-      il = amr_find_leaf(x, y, z)
+      il = amr_find_leaf(photon0%x, photon0%y, photon0%z)
       if (il <= 0) return
     end if
 
+    call ray_walk_start(ray, il, photon0%x, photon0%y, photon0%z, &
+                        photon0%kx, photon0%ky, photon0%kz)
     d         = 0.0_wp
-    u1        = amr_grid%vfx(il)*kx + amr_grid%vfy(il)*ky + amr_grid%vfz(il)*kz
+    u1        = velocity_along_ray(ray)
     xfreq_loc = photon0%xfreq
 
-    do
-      icell  = amr_grid%icell_of_leaf(il)
-      call amr_cell_exit(icell, x, y, z, kx, ky, kz, t_exit, iface)
+    do while (ray%il > 0)
+      il = ray%il
+      call ray_walk_segment(ray, seg)
       rhokap = amr_grid%rhokap(il) * amr_line_profile(il, xfreq_loc)
-      if (d + t_exit >= dist_in) then
+
+      if (d + seg >= dist_in) then
         tau_gas = tau_gas + (dist_in - d) * rhokap
         return
       end if
-      tau_gas = tau_gas + t_exit * rhokap
+      tau_gas = tau_gas + seg*rhokap
 
-      d = d + t_exit
-      x = x + t_exit * kx
-      y = y + t_exit * ky
-      z = z + t_exit * kz
-      il_new    = amr_next_leaf(icell, iface, x, y, z)
-      reflected = .false.
-
-      if (il_new <= 0) then
-        if (par%xy_periodic) then
-          select case (iface)
-          case (1); x = x - amr_grid%xrange
-          case (2); x = x + amr_grid%xrange
-          case (3); y = y - amr_grid%yrange
-          case (4); y = y + amr_grid%yrange
-          end select
-          if (iface <= 4) il_new = amr_find_leaf(x, y, z)
-        else if (par%xyz_symmetry) then
-          select case (iface)
-          case (2);  kx = -kx; il_new = il; reflected = .true.
-          case (4);  ky = -ky; il_new = il; reflected = .true.
-          case (6);  kz = -kz; il_new = il; reflected = .true.
-          end select
-        else if (par%xy_symmetry) then
-          select case (iface)
-          case (2);  kx = -kx; il_new = il; reflected = .true.
-          case (4);  ky = -ky; il_new = il; reflected = .true.
-          end select
-        end if
-      end if
-
-      if (il_new <= 0) return
-
-      Df_old    = amr_grid%Dfreq(il)
-      Df_new    = amr_grid%Dfreq(il_new)
-      u2        = amr_grid%vfx(il_new)*kx + amr_grid%vfy(il_new)*ky + amr_grid%vfz(il_new)*kz
-      if (reflected) then
-        xfreq_loc = (xfreq_loc + u1) - u2
-      else
-        xfreq_loc = (xfreq_loc + u1) * Df_old / Df_new - u2
-      end if
-      u1 = u2
-      il = il_new
+      d = d + seg
+      call cross_to_next_leaf(ray, u1, xfreq_loc)
     end do
   end subroutine raytrace_to_dist_tau_gas_amr
 
@@ -737,88 +468,42 @@ contains
   subroutine raytrace_to_dist_column_amr(photon0, grid, dist_in, N_gas, tau_dust)
     use define
     implicit none
-    type(photon_type), intent(in)  :: photon0
-    type(grid_type),   intent(in)  :: grid
-    real(wp),          intent(in)  :: dist_in
-    real(wp),          intent(out) :: N_gas, tau_dust
+    type(photon_type),   intent(in)  :: photon0
+    type(grid_type),     intent(in)  :: grid
+    real(wp),            intent(in)  :: dist_in
+    real(wp),            intent(out) :: N_gas, tau_dust
 
-    integer  :: il, il_new, icell
-    real(wp) :: x, y, z, kx, ky, kz
-    real(wp) :: d, t_exit, t_step
-    real(wp) :: u1, u2, Df_old, Df_new, xfreq_loc
-    integer  :: iface
-    logical  :: reflected
-
-    x  = photon0%x;    y  = photon0%y;    z  = photon0%z
-    kx = photon0%kx;   ky = photon0%ky;   kz = photon0%kz
-    il = photon0%icell_amr
+    type(ray_walk_type) :: ray
+    integer  :: il
+    logical  :: last           ! dist_in lies in this leaf
+    real(wp) :: d              ! path length from the photon to the present point
+    real(wp) :: seg
 
     N_gas    = 0.0_wp
     tau_dust = 0.0_wp
+    il       = photon0%icell_amr
     if (il <= 0) then
-      il = amr_find_leaf(x, y, z)
+      il = amr_find_leaf(photon0%x, photon0%y, photon0%z)
       if (il <= 0) return
     end if
 
-    d         = 0.0_wp
-    u1        = amr_grid%vfx(il)*kx + amr_grid%vfy(il)*ky + amr_grid%vfz(il)*kz
-    xfreq_loc = photon0%xfreq
+    call ray_walk_start(ray, il, photon0%x, photon0%y, photon0%z, &
+                        photon0%kx, photon0%ky, photon0%kz)
+    d = 0.0_wp
 
-    do
-      icell  = amr_grid%icell_of_leaf(il)
-      call amr_cell_exit(icell, x, y, z, kx, ky, kz, t_exit, iface)
-      if (d + t_exit >= dist_in) then
-        t_step = dist_in - d
-      else
-        t_step = t_exit
-      end if
-      N_gas    = N_gas + t_step * amr_grid%rhokap(il) * amr_grid%Dfreq(il) / line%cross0
+    do while (ray%il > 0)
+      il = ray%il
+      call ray_walk_segment(ray, seg)
+      last = d + seg >= dist_in
+      if (last) seg = dist_in - d
+
+      N_gas = N_gas + seg * amr_grid%rhokap(il) * amr_grid%Dfreq(il) / line%cross0
       if (par%DGR > 0.0_wp .and. associated(amr_grid%rhokapD)) &
-          tau_dust = tau_dust + t_step * amr_grid%rhokapD(il)
-      if (d + t_exit >= dist_in) return
+          tau_dust = tau_dust + seg * amr_grid%rhokapD(il)
+      if (last) return
 
-      d = d + t_exit
-      x = x + t_exit * kx
-      y = y + t_exit * ky
-      z = z + t_exit * kz
-      il_new    = amr_next_leaf(icell, iface, x, y, z)
-      reflected = .false.
-
-      if (il_new <= 0) then
-        if (par%xy_periodic) then
-          select case (iface)
-          case (1); x = x - amr_grid%xrange
-          case (2); x = x + amr_grid%xrange
-          case (3); y = y - amr_grid%yrange
-          case (4); y = y + amr_grid%yrange
-          end select
-          if (iface <= 4) il_new = amr_find_leaf(x, y, z)
-        else if (par%xyz_symmetry) then
-          select case (iface)
-          case (2);  kx = -kx; il_new = il; reflected = .true.
-          case (4);  ky = -ky; il_new = il; reflected = .true.
-          case (6);  kz = -kz; il_new = il; reflected = .true.
-          end select
-        else if (par%xy_symmetry) then
-          select case (iface)
-          case (2);  kx = -kx; il_new = il; reflected = .true.
-          case (4);  ky = -ky; il_new = il; reflected = .true.
-          end select
-        end if
-      end if
-
-      if (il_new <= 0) return
-
-      Df_old    = amr_grid%Dfreq(il)
-      Df_new    = amr_grid%Dfreq(il_new)
-      u2        = amr_grid%vfx(il_new)*kx + amr_grid%vfy(il_new)*ky + amr_grid%vfz(il_new)*kz
-      if (reflected) then
-        xfreq_loc = (xfreq_loc + u1) - u2
-      else
-        xfreq_loc = (xfreq_loc + u1) * Df_old / Df_new - u2
-      end if
-      u1 = u2
-      il = il_new
+      d = d + seg
+      call ray_walk_cross(ray)
     end do
   end subroutine raytrace_to_dist_column_amr
 

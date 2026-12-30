@@ -44,6 +44,7 @@ contains
     real(wp), allocatable :: vx_kms(:), vy_kms(:), vz_kms(:)
     integer,  allocatable :: leaf_level(:)
     integer  :: nleaf
+    integer,  allocatable :: row_of_leaf(:)   ! row of the file each leaf comes from; 0: empty leaf
     real(wp) :: boxlen_code   ! box length in code units (kpc, pc, cm, etc.)
     real(wp) :: box_origin_x, box_origin_y, box_origin_z   ! lower-corner origin
 
@@ -63,6 +64,10 @@ contains
     real(wp) :: nH, opacity_sum, nopac, opac_norm, opac_length, cos_cone, rr
     real(wp) :: xscale, atau0, atau0_cell, xi, chi
     real(wp) :: taupole, N_HIpole, tauhomo, N_HIhomo, NHI_pole_raw
+    real(wp) :: tau_raw_half, seg
+    real(wp) :: box_min(3)
+    integer  :: n_mirror                      ! axes with a mirror at the lower face: the first n_mirror
+    type(ray_walk_type) :: ray
     real(wp) :: atau1
     integer  :: ix, ierr
 
@@ -175,23 +180,69 @@ contains
     call amr_build_tree(xleaf, yleaf, zleaf, leaf_level, nleaf, &
         box_origin_x, box_origin_x + boxlen_code, &
         box_origin_y, box_origin_y + boxlen_code, &
-        box_origin_z, box_origin_z + boxlen_code)
+        box_origin_z, box_origin_z + boxlen_code, &
+        row_of_leaf)
 
-    ! Precompute face-neighbor table for O(1) cell-boundary crossings.
-    call amr_build_neighbors
+    ! Center of the medium.  With xyz_symmetry (xy_symmetry) the box is the octant (quarter)
+    ! above the mirror planes x = y = z = 0 (x = y = 0).
+    n_mirror = 0
+    if (par%xy_symmetry)  n_mirror = 2
+    if (par%xyz_symmetry) n_mirror = 3
+
+    amr_grid%center     = [amr_grid%cx(1), amr_grid%cy(1), amr_grid%cz(1)]
+    amr_grid%half_width = amr_grid%L_box * 0.5_wp
+    if (n_mirror > 0) then
+      box_min = [amr_grid%xmin, amr_grid%ymin, amr_grid%zmin]
+      if (maxval(abs(box_min(1:n_mirror))) > 1.0e-6_wp*amr_grid%L_box) then
+        if (mpar%p_rank == 0) then
+          write(6,'(a)') 'ERROR: par%xyz_symmetry (par%xy_symmetry) needs an AMR file of one octant (quarter) with'
+          write(6,'(a)') '       its lower x, y and z (x and y) faces at 0: ORIGINX = ORIGINY = ORIGINZ = 0'
+          write(6,'(a)') '       (ORIGINX = ORIGINY = 0).  Turn the option off for a file of the whole box.'
+          flush(6)
+          call MPI_ABORT(MPI_COMM_WORLD, 1, ierr)
+        end if
+        call MPI_BARRIER(MPI_COMM_WORLD, ierr)
+      end if
+      amr_grid%center(1:n_mirror)     = box_min(1:n_mirror)
+      amr_grid%half_width(1:n_mirror) = amr_grid%L_box
+    end if
+
+    ! The leaves of the grid are in Morton order, and empty leaves fill the parts
+    ! of the box that the file leaves out: put the columns of the file in that order.
+    if (allocated(row_of_leaf)) then
+      if (mpar%p_rank == 0 .and. amr_grid%nleaf > nleaf) then
+        write(6,'(a,i0,a)') 'AMR empty    : ', amr_grid%nleaf - nleaf, &
+            ' empty leaves added where the file leaves out a part of the box'
+      end if
+
+      call amr_put_in_leaf_order(nH_cgs, row_of_leaf, 0.0_wp)
+      call amr_put_in_leaf_order(T_cgs,  row_of_leaf, par%temperature)
+      call amr_put_in_leaf_order(vx_kms, row_of_leaf, 0.0_wp)
+      call amr_put_in_leaf_order(vy_kms, row_of_leaf, 0.0_wp)
+      call amr_put_in_leaf_order(vz_kms, row_of_leaf, 0.0_wp)
+
+      ! optional columns, where the file has them
+      call amr_put_in_leaf_order(Z_arr,     row_of_leaf, 0.0_wp)
+      call amr_put_in_leaf_order(xHI_arr,   row_of_leaf, 0.0_wp)
+      call amr_put_in_leaf_order(ne_arr,    row_of_leaf, 0.0_wp)
+      call amr_put_in_leaf_order(nion_arr,  row_of_leaf, 0.0_wp)
+      call amr_put_in_leaf_order(emiss_arr, row_of_leaf, 0.0_wp)
+      call amr_put_in_leaf_order(ndust_arr, row_of_leaf, 0.0_wp)
+      nleaf = amr_grid%nleaf
+    end if
 
     !--- Set par box dimensions from AMR grid (overrides any user input).
     !    sphere  : rmax = xmax = ymax = zmax = boxlen/2
     !    cylinder: rmax = xmax = ymax = boxlen/2; zmax = boxlen/2 (cubic box)
     !    rectangle: rmax = -1 (undefined); xmax/ymax/zmax = boxlen/2
     select case(trim(par%geometry))
-    case ('sphere')
-       par%rmax = amr_grid%L_box * 0.5_wp
+    case ('sphere', 'spherical_atmosphere')
+       par%rmax = minval(amr_grid%half_width)
        par%xmax = par%rmax;  par%ymax = par%rmax;  par%zmax = par%rmax
     case ('cylinder')
-       par%rmax = amr_grid%L_box * 0.5_wp
+       par%rmax = amr_grid%half_width(1)
        par%xmax = par%rmax;  par%ymax = par%rmax
-       par%zmax = amr_grid%L_box * 0.5_wp
+       par%zmax = amr_grid%half_width(3)
     case default   ! 'rectangle'
        par%rmax = -1.0_wp
        par%xmax = amr_grid%xmax
@@ -223,6 +274,14 @@ contains
       vtherm    = vtherm_total(T_cgs(il))
       amr_grid%Dfreq(il)   = vtherm / (line%wavelength0 * um2km)
       amr_grid%voigt_a(il) = (line%damping / fourpi) / amr_grid%Dfreq(il)
+
+      ! --- An empty leaf has no opacity and no velocity (create_shared_mem sets 0) ---
+      if (allocated(row_of_leaf)) then
+        if (row_of_leaf(il) == 0) then
+          nHI_frac(il) = 1.0_wp
+          cycle
+        end if
+      end if
 
       ! --- Neutral fraction: file column > ionization_model > use_cie_condition ---
       if (have_xHI) then
@@ -302,17 +361,6 @@ contains
       amr_grid%vfz(il) = vz_kms(il) / vtherm
     end do
 
-    !--- Placeholder leaves (filled by amr_build_tree to cover gaps in the
-    !    octree) get safe defaults: zero opacity (already zero-initialized
-    !    by create_shared_mem) and a non-zero Dfreq/voigt_a to avoid NaNs
-    !    in any divide-by-Dfreq path.
-    if (amr_grid%nleaf > nleaf) then
-      do il = nleaf + 1, amr_grid%nleaf
-        amr_grid%Dfreq(il)   = amr_grid%Dfreq_ref
-        amr_grid%voigt_a(il) = amr_grid%voigt_amean
-      end do
-    end if
-
     !--- Optional override: apply analytic velocity_type model on top of the
     !    generic AMR data velocities.  This lets the user reuse the same
     !    octree structure (density, temperature, refinement) while testing
@@ -352,67 +400,44 @@ contains
     end if
 
     !--- Step 5: Normalize to input optical depth / column density -----
-    ! tau_pole: traverse from box center in +z direction to compute actual
+    ! tau_pole: traverse from the center of the medium in +z direction to compute actual
     ! optical depth from center to z+ boundary (matches Cartesian taumax convention).
     opacity_sum = 0.0_wp
     do il = 1, nleaf
       opacity_sum = opacity_sum + amr_grid%rhokap(il) * voigt(0.0_wp, amr_grid%voigt_a(il))
     end do
     nopac       = real(count(amr_grid%rhokap > 0.0_wp), wp)
-    ! Half-box = center-to-boundary distance; matches Cartesian convention where
+    ! half_width = center-to-boundary distance; matches Cartesian convention where
     ! opac_length = par%rmax (center to sphere surface) for a sphere model.
-    opac_length = boxlen_code / 2.0_wp
+    opac_length = amr_grid%half_width(3)
     if (nopac > 0.0_wp) then
       tauhomo = (opacity_sum / nopac) * opac_length
     else
       tauhomo = 0.0_wp
     end if
 
-    ! Pole traversal from box center (+z direction): compute tau and N(HI) simultaneously.
+    ! Pole traversal from the center of the medium (+z direction): compute tau and N(HI) simultaneously.
     ! This matches the Cartesian convention (tau from center to sphere surface).
-    ! When the octree only partially covers the box (e.g. when the user passes a
-    ! subset of a larger simulation), the traversal may step into a region where
-    ! no leaf cell exists.  We skip across that gap one virtual sub-cell at a
-    ! time (zero opacity contribution) so the traversal can resume on the far
-    ! side and reach the box boundary, giving a correct N(HI)_pole.
+    ! Empty leaves (parts of the box that the file leaves out) contribute nothing.
     NHI_pole_raw = 0.0_wp
-    block
-      integer  :: il_cur, icell_cur, iface_cur, icell_gap
-      real(wp) :: xc, yc, zc, t_exit_cur, tau_raw_half
-      integer  :: niter
-      integer, parameter :: NITER_MAX = 10000000
-      xc = amr_grid%cx(1)
-      yc = amr_grid%cy(1)
-      zc = amr_grid%cz(1)
-      tau_raw_half = 0.0_wp
-      niter        = 0
-      do
-        niter = niter + 1
-        if (niter > NITER_MAX) exit
-        if (zc >= amr_grid%zmax) exit
+    tau_raw_half = 0.0_wp
+    il = amr_find_leaf(amr_grid%center(1), amr_grid%center(2), amr_grid%center(3))
+    call ray_walk_start(ray, il, amr_grid%center(1), amr_grid%center(2), amr_grid%center(3), &
+                        0.0_wp, 0.0_wp, 1.0_wp)
+    do while (ray%il > 0)
+      il = ray%il
+      call ray_walk_segment(ray, seg)
+      tau_raw_half = tau_raw_half + amr_grid%rhokap(il) &
+                                    * voigt(0.0_wp, amr_grid%voigt_a(il)) * seg
+      NHI_pole_raw = NHI_pole_raw + amr_grid%rhokap(il) * amr_grid%Dfreq(il) / line%cross0 * seg
+      call ray_walk_cross(ray)
+    end do
 
-        il_cur = amr_find_leaf(xc, yc, zc)
-        if (il_cur > 0) then
-          icell_cur = amr_grid%icell_of_leaf(il_cur)
-          call amr_cell_exit(icell_cur, xc, yc, zc, 0.0_wp, 0.0_wp, 1.0_wp, t_exit_cur, iface_cur)
-          tau_raw_half = tau_raw_half + amr_grid%rhokap(il_cur) &
-                         * voigt(0.0_wp, amr_grid%voigt_a(il_cur)) * t_exit_cur
-          NHI_pole_raw = NHI_pole_raw + amr_grid%rhokap(il_cur) &
-                         * amr_grid%Dfreq(il_cur) / line%cross0 * t_exit_cur
-          zc = zc + t_exit_cur
-        else
-          icell_gap = amr_find_enclosing_cell(xc, yc, zc)
-          if (icell_gap <= 0) exit
-          call amr_gap_exit(icell_gap, xc, yc, zc, 0.0_wp, 0.0_wp, 1.0_wp, t_exit_cur, iface_cur)
-          zc = zc + t_exit_cur
-        end if
-      end do
-      if (tau_raw_half > 0.0_wp) then
-        taupole = tau_raw_half
-      else
-        taupole = tauhomo
-      end if
-    end block
+    if (tau_raw_half > 0.0_wp) then
+      taupole = tau_raw_half
+    else
+      taupole = tauhomo
+    end if
 
     N_HIpole = NHI_pole_raw
     N_HIhomo = N_HIpole
@@ -506,6 +531,7 @@ contains
     grid%yrange = amr_grid%yrange
     grid%zrange = amr_grid%zrange
     ! par%rmax/xmax/ymax/zmax already set by geometry block in Step 2.
+    grid%rmax   = par%rmax
 
     call amr_setup_emissivity(grid, nH_cgs, T_cgs, nHI_frac, emiss_arr)
     if (allocated(emiss_arr))  deallocate(emiss_arr)
@@ -565,7 +591,7 @@ contains
     !--- capped at 512 so a deep octree cannot blow up the J2 memory;
     !--- par%nr overrides the radial count without a cap) ---
     rmax = par%rmax
-    if (rmax <= 0.0_wp) rmax = amr_grid%L_box * 0.5_wp
+    if (rmax <= 0.0_wp) rmax = amr_grid%half_width(1)
     if (par%nr > 1) then
        nr = par%nr
     else
@@ -1044,7 +1070,7 @@ contains
       grid%dxfreq_Ha    = amr_grid%dxfreq_Ha
       grid%dwave_Ha     = amr_grid%dwave_Ha
     endif
-    ! nx/ny/nz set to 1 so nx==ny==nz check passes but rmax=0 forces box area
+    ! an AMR grid has no Cartesian cells
     grid%nx = 1
     grid%ny = 1
     grid%nz = 1
@@ -1079,14 +1105,14 @@ contains
     ! deallocate() of MPI-window memory and trip ifort severe (173).  Calling
     ! destroy_shared_mem_all() is idempotent (no-op when num_windows == 0).
     call destroy_shared_mem_all()
-    nullify(amr_grid%neighbor, amr_grid%parent, amr_grid%children, &
-            amr_grid%level, amr_grid%cx, amr_grid%cy, amr_grid%cz, amr_grid%ch, &
-            amr_grid%ileaf, amr_grid%icell_of_leaf, &
+    nullify(amr_grid%children, amr_grid%cx, amr_grid%cy, amr_grid%cz, amr_grid%ch, &
+            amr_grid%ileaf, amr_grid%icell_of_leaf, amr_grid%leaf_table, &
             amr_grid%rhokap, amr_grid%rhokapD, amr_grid%Dfreq, amr_grid%voigt_a, &
             amr_grid%vfx, amr_grid%vfy, amr_grid%vfz, &
             amr_grid%Pem, amr_grid%Pwgt, amr_grid%alias, &
             amr_grid%xfreq, amr_grid%velocity, amr_grid%wavelength)
-    ! Rank-local output arrays (allocatable): freed normally
+    ! Rank-local arrays (allocatable): freed normally
+    if (allocated(amr_grid%leaf_of_file_row)) deallocate(amr_grid%leaf_of_file_row)
     if (allocated(amr_grid%Jout))  deallocate(amr_grid%Jout)
     if (allocated(amr_grid%Jin))   deallocate(amr_grid%Jin)
     if (allocated(amr_grid%Jabs))  deallocate(amr_grid%Jabs)
@@ -1149,7 +1175,7 @@ contains
     real(wp) :: xc, yc, zc, rr, rr_cyl, vtherm, Vscale, rmax_eff
 
     rmax_eff = par%rmax
-    if (rmax_eff <= 0.0_wp) rmax_eff = amr_grid%L_box * 0.5_wp
+    if (rmax_eff <= 0.0_wp) rmax_eff = minval(amr_grid%half_width)
 
     if (mpar%p_rank == 0) then
        write(6,'(2a)') 'AMR generic: overriding input velocities with velocity_type = ', &

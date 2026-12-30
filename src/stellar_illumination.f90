@@ -705,6 +705,19 @@ contains
      photon%x     = x + photon%kx * dist
      photon%y     = y + photon%ky * dist
      photon%z     = z + photon%kz * dist
+
+     !-- a ray to the whole medium goes to the quarter that the grid holds
+     if (par%xy_symmetry) then
+        if (photon%x < grid%xmin) then
+           photon%x  = -photon%x
+           photon%kx = -photon%kx
+        endif
+        if (photon%y < grid%ymin) then
+           photon%y  = -photon%y
+           photon%ky = -photon%ky
+        endif
+     endif
+
      photon%icell = floor((photon%x-grid%xmin)/grid%dx)+1
      photon%jcell = floor((photon%y-grid%ymin)/grid%dy)+1
      photon%kcell = floor((photon%z-grid%zmin)/grid%dz)+1
@@ -1583,6 +1596,19 @@ contains
      photon%x         = x + photon%kx * dist
      photon%y         = y + photon%ky * dist
      photon%z         = z + photon%kz * dist
+
+     !-- a ray to the whole medium goes to the quarter that the grid holds
+     if (par%xy_symmetry) then
+        if (photon%x < amr_grid%xmin) then
+           photon%x  = -photon%x
+           photon%kx = -photon%kx
+        endif
+        if (photon%y < amr_grid%ymin) then
+           photon%y  = -photon%y
+           photon%ky = -photon%ky
+        endif
+     endif
+
      photon%icell_amr = amr_find_leaf(photon%x, photon%y, photon%z)
      photon%icell = 1; photon%jcell = 1; photon%kcell = 1
 

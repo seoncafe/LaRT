@@ -19,8 +19,8 @@ positions that *do* contain cells, and pole traversal returns 0.
 
 This tool keeps BOXLEN equal to the input file's BOXLEN, so the
 surviving cells remain on grid.  The box outside the kept region is
-sparse; LaRT's gap-skip logic (`amr_gap_exit`) walks through empty
-space without crashing.
+sparse; LaRT fills it with empty leaves (no opacity) when it builds
+the octree.
 
 Streaming
 ---------

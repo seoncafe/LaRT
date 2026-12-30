@@ -500,6 +500,20 @@ The file is expected in centered convention `[-boxlen/2, +boxlen/2]`
 Corner-based files (`ORIGINX = 0`) are still readable;
 LaRT will warn if the data does not cover the box center.
 
+The leaves may be in any order, but must not overlap, and their level must not exceed 21.
+Where they leave out a part of the box, LaRT adds empty leaves (no opacity) and reports their number;
+output over the leaves (`Pa_AMR`, `Jx_AMR`, `Pconv_AMR`) has the rows of the file only.
+
+With `xyz_symmetry = .true.` the lower x, y and z faces of the box are mirrors, so the file must hold only
+the octant on the positive side, with `ORIGINX = ORIGINY = ORIGINZ = 0`; any other file stops the run.
+The center of the medium is then (0,0,0), from where `taumax` is measured, and `rmax` is `boxlen`.
+With `xy_symmetry = .true.` the lower x and y faces are mirrors: the file must hold the quarter on the positive side,
+with `ORIGINX = ORIGINY = 0` and the center of the medium in the middle of the z range (`ORIGINZ = -boxlen/2`).
+`rmax` of a sphere is then `boxlen/2`, that of a cylinder `boxlen`.
+
+On an AMR grid `rmax` of `geometry = 'spherical_atmosphere'` is that of the sphere of the mesh, as for `'sphere'`; it is the radius of
+the disk of `'plane_illumination'` and of the sphere that the rays of `'stellar_illumination'` enter.
+
 ---
 
 ## Clumpy Medium
